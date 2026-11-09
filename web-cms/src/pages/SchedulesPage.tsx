@@ -40,6 +40,28 @@ const TIER_CONFIG = {
   TIER_3: { label: 'Tier 3 (Local)', badge: 'aether-badge-amber' },
 };
 
+const formatTime12h = (t?: string | null) => {
+  if (!t) return '—';
+  const parts = t.trim().split(':');
+  const h = parseInt(parts[0], 10);
+  if (isNaN(h)) return t;
+  const m = parseInt(parts[1] || '0', 10);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 || 12;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(h12)}:${pad(m)} ${ampm}`;
+};
+
+const formatDateDisplay = (dateStr?: string | null) => {
+  if (!dateStr) return '—';
+  const raw = dateStr.slice(0, 10);
+  const parts = raw.split('-');
+  if (parts.length !== 3) return raw;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthName = months[parseInt(parts[1], 10) - 1] || parts[1];
+  return `${monthName} ${parts[2]}, ${parts[0]}`;
+};
+
 export default function SchedulesPage() {
   const { user } = useAuth();
   const isCentralAdmin = user?.role === 'CENTRAL_ADMIN';
@@ -167,8 +189,8 @@ export default function SchedulesPage() {
       await api.post('/schedules', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
       loadData();
       setShowForm(false);
-    } catch {
-      setError('Schedule deployment failed');
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Schedule deployment failed');
     } finally {
       setSaving(false);
     }
@@ -183,8 +205,8 @@ export default function SchedulesPage() {
       await api.post('/schedules/' + editingSchedule.id + '/update', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
       loadData();
       setShowForm(false);
-    } catch {
-      setError('Update failed');
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Update failed');
     } finally {
       setSaving(false);
     }
@@ -379,8 +401,12 @@ export default function SchedulesPage() {
                 </td>
                 <td className="text-text-dim text-xs font-data">{s.deviceIds?.length || 0} device{s.deviceIds?.length !== 1 ? 's' : ''}</td>
                 <td>
-                  <div className="text-sm text-text-prime font-medium font-data">{s.startDate?.slice(5, 10)} &rarr; {s.endDate?.slice(5, 10)}</div>
-                  <div className="text-xs text-text-dim font-data">{s.startTime} - {s.endTime}</div>
+                  <div className="text-sm text-text-prime font-medium font-data">
+                    {formatDateDisplay(s.startDate)} &rarr; {formatDateDisplay(s.endDate)}
+                  </div>
+                  <div className="text-xs text-text-dim font-data">
+                    {formatTime12h(s.startTime)} – {formatTime12h(s.endTime)}
+                  </div>
                 </td>
                 <td>
                   <div className="flex items-center gap-1">

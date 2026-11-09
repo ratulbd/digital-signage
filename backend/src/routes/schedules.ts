@@ -163,41 +163,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    // Conflict check: are there higher-tier active schedules for the same devices?
-    const higherTiers = tier === TIERS.TIER_3
-      ? [TIERS.TIER_1, TIERS.TIER_2]
-      : tier === TIERS.TIER_2
-      ? [TIERS.TIER_1]
-      : []
-
-    if (higherTiers.length > 0) {
-      const conflicts = await prisma.scheduleItem.findMany({
-        where: {
-          tier: { in: higherTiers },
-          isActive: true,
-          deviceIds: { some: { id: { in: deviceIds } } },
-        },
-        include: { media: true },
-      })
-
-      const timeConflicts = conflicts.filter((s) => {
-        if (s.startTime && s.endTime && startTime && endTime) {
-          if (s.endTime < startTime || s.startTime > endTime) return false
-        }
-        return true
-      })
-
-      if (timeConflicts.length > 0) {
-        return res.status(409).json({
-          error: 'Schedule conflicts with higher-priority schedules',
-          conflicts: timeConflicts.map((s) => ({
-            id: s.id,
-            tier: s.tier,
-            mediaName: s.media?.filename || 'Unknown',
-          })),
-        })
-      }
-    }
+    // Note: Multiple schedules can coexist across tiers. The player runtime precedence
+    // engine plays higher tiers first (TIER_1 > TIER_2 > TIER_3) and loops items within the same tier.
 
     // Resolve hierarchy IDs for this schedule
     const userFull = await prisma.user.findUnique({
