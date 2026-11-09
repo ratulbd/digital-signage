@@ -1291,8 +1291,18 @@ const handleMediaDelete = async (req: AuthRequest, res: any) => {
     })
 
     if (isS3Enabled) {
-      await deleteFromS3(media.url.replace(/^\//, ''))
-      if (media.tvUrl) await deleteFromS3(media.tvUrl.replace(/^\//, ''))
+      try {
+        await deleteFromS3(media.url.replace(/^\//, ''))
+      } catch (s3Err: any) {
+        console.warn(`[Media] S3 delete skipped or unreachable (${media.url}):`, s3Err.message)
+      }
+      if (media.tvUrl) {
+        try {
+          await deleteFromS3(media.tvUrl.replace(/^\//, ''))
+        } catch (s3Err: any) {
+          console.warn(`[Media] S3 tvUrl delete skipped or unreachable (${media.tvUrl}):`, s3Err.message)
+        }
+      }
     } else {
       const filePath = path.join(__dirname, '../../uploads', media.filename)
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
