@@ -415,20 +415,8 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
       orderBy: { createdAt: 'desc' },
     })
 
-    // Filter out schedules where the media file doesn't exist
-    const validSchedules = await Promise.all(
-      schedules.map(async (schedule) => {
-        if (!schedule.media) return null
-        if (schedule.media.type === 'TEXT') return schedule
-        if (isS3Enabled) {
-          const exists = await fileExistsInS3(schedule.media.url.replace(/^\//, ''))
-          return exists ? schedule : null
-        } else {
-          const filePath = path.join(__dirname, '../../uploads', schedule.media.filename)
-          return fs.existsSync(filePath) ? schedule : null
-        }
-      })
-    )
+    // Filter out schedules where media relation is missing
+    const validSchedules = schedules.filter((s) => Boolean(s.media))
 
     const baseUrl = process.env.API_URL || 'http://localhost:3001'
 
@@ -458,7 +446,7 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
           url: await getDeviceUrl(schedule.media),
           filename: schedule.media?.filename,
           type: schedule.media?.tvUrl ? 'video' : (schedule.media?.type?.toLowerCase() || 'image'),
-          size: schedule.media?.size,
+          size: schedule.media?.tvUrl ? null : schedule.media?.size,
           contentName: schedule.media?.contentName || null,
           categoryName: schedule.media?.category?.name || null,
           contentTypeName: schedule.media?.contentType?.name || null,
