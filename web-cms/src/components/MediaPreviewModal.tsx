@@ -33,6 +33,9 @@ function formatTime(seconds: number): string {
 export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
   if (!item) return null;
 
+  const gdriveFileId: string | null = null;
+  const [playerMode, setPlayerMode] = useState<'edge' | 'cinema'>('cinema');
+
   // Video State
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
@@ -48,6 +51,7 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
   const [isControlsVisible, setIsControlsVisible] = useState(true);
   const [videoDimensions, setVideoDimensions] = useState<{ width: number; height: number } | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Scrubber Hover State
@@ -70,6 +74,7 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
 
   // Reset states on item change
   useEffect(() => {
+    setPlayerMode('edge');
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
@@ -79,6 +84,7 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
     setVideoDimensions(null);
     setImageDimensions(null);
     setTextContent('');
+    setVideoError(null);
 
     if (item.type === 'TEXT') {
       setIsLoadingText(true);
@@ -100,19 +106,56 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
     video.playbackRate = playbackRate;
     video.loop = isLooping;
 
+    // Immediate check if metadata or duration is already available from cache
+    if (video.readyState >= 1) {
+      if (video.duration && isFinite(video.duration)) {
+        setDuration(video.duration);
+      }
+      if (video.videoWidth && video.videoHeight) {
+        setVideoDimensions({ width: video.videoWidth, height: video.videoHeight });
+      }
+      setIsBuffering(false);
+    } else {
+      setIsBuffering(true);
+    }
+
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
     const onWaiting = () => setIsBuffering(true);
-    const onPlaying = () => setIsBuffering(false);
+    const onPlaying = () => { setIsBuffering(false); setVideoError(null); };
+    const onCanPlay = () => { setIsBuffering(false); setVideoError(null); };
+    const onLoadedData = () => { setIsBuffering(false); setVideoError(null); };
+    const onSeeking = () => setIsBuffering(true);
+    const onSeeked = () => setIsBuffering(false);
+    const onError = () => {
+      setIsBuffering(false);
+      if (video.error) {
+        setVideoError('Unable to load video stream. Click Retry to reconnect.');
+      }
+    };
+
+    const onDurationChange = () => {
+      if (video.duration && isFinite(video.duration)) {
+        setDuration(video.duration);
+      }
+    };
+
     const onTimeUpdate = () => {
       setCurrentTime(video.currentTime);
       if (video.buffered.length > 0) {
         setBuffered(video.buffered.end(video.buffered.length - 1));
       }
     };
+
     const onLoadedMetadata = () => {
-      setDuration(video.duration);
-      setVideoDimensions({ width: video.videoWidth, height: video.videoHeight });
+      if (video.duration && isFinite(video.duration)) {
+        setDuration(video.duration);
+      }
+      if (video.videoWidth && video.videoHeight) {
+        setVideoDimensions({ width: video.videoWidth, height: video.videoHeight });
+      }
+      setIsBuffering(false);
+
       // Attempt safe autoplay
       video.play().catch(() => {
         // Autoplay policy prevented playback, keep paused
@@ -120,20 +163,33 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
       });
     };
 
+
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('loadeddata', onLoadedData);
+    video.addEventListener('seeking', onSeeking);
+    video.addEventListener('seeked', onSeeked);
+    video.addEventListener('durationchange', onDurationChange);
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('error', onError);
 
     return () => {
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('loadeddata', onLoadedData);
+      video.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('durationchange', onDurationChange);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('error', onError);
     };
   }, [item, isMuted, volume, playbackRate, isLooping]);
 
@@ -206,8 +262,12 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!video) return;
+    if (video.error || video.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+      setVideoError(null);
+      video.load();
+    }
     if (video.paused) {
-      video.play();
+      video.play().catch(e => console.warn('Play error:', e));
     } else {
       video.pause();
     }
@@ -391,6 +451,36 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
 
           {/* Action buttons */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {gdriveFileId && (
+              <div className="flex items-center gap-1 bg-plate p-0.5 rounded-lg border border-edge text-xs mr-1">
+                <button
+                  type="button"
+                  onClick={() => setPlayerMode('edge')}
+                  className={`px-2.5 py-1 rounded-md font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                    playerMode === 'edge'
+                      ? 'bg-cyan text-slate-950 font-semibold shadow-sm'
+                      : 'text-text-dim hover:text-text-prime'
+                  }`}
+                  title="Google Edge Stream: Direct YouTube CDN with zero buffering and instant scrub"
+                >
+                  <Icon name="bolt" className="text-sm text-amber-300" />
+                  <span className="hidden sm:inline">Google Edge</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayerMode('cinema')}
+                  className={`px-2.5 py-1 rounded-md font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                    playerMode === 'cinema'
+                      ? 'bg-cyan text-slate-950 font-semibold shadow-sm'
+                      : 'text-text-dim hover:text-text-prime'
+                  }`}
+                  title="Cinema Player: Custom HTML5 controls and frame analysis"
+                >
+                  <Icon name="movie" className="text-sm" />
+                  <span className="hidden sm:inline">Cinema</span>
+                </button>
+              </div>
+            )}
             <button
               onClick={copyUrlToClipboard}
               className="aether-btn-icon !w-8 !h-8 text-text-dim hover:text-text-prime relative"
@@ -404,16 +494,20 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
               )}
             </button>
             <a
-              href={`${item.url}`}
+              href={gdriveFileId ? `https://drive.google.com/file/d/${gdriveFileId}/view` : `${item.url}`}
               target="_blank"
               rel="noopener noreferrer"
               className="aether-btn-icon !w-8 !h-8 text-text-dim hover:text-text-prime"
-              title="Open in New Tab"
+              title={gdriveFileId ? "Open in Google Drive" : "Open in New Tab"}
             >
               <Icon name="open_in_new" className="text-base" />
             </a>
             <a
-              href={`${item.url}`}
+              href={
+                gdriveFileId
+                  ? `https://drive.usercontent.google.com/download?id=${gdriveFileId}&export=download&confirm=t`
+                  : `${item.url}`
+              }
               download
               className="aether-btn-icon !w-8 !h-8 text-text-dim hover:text-text-prime"
               title="Download Media"
@@ -445,14 +539,52 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
 
             {/* VIDEO PLAYER */}
             {item.type === 'VIDEO' && (
-              <div className="relative w-full h-full flex items-center justify-center">
-                <video
-                  ref={videoRef}
-                  src={`${item.url}`}
-                  playsInline
-                  onClick={togglePlayPause}
-                  className="max-w-full max-h-full w-auto h-auto object-contain cursor-pointer transition-transform"
-                />
+              gdriveFileId && playerMode === 'edge' ? (
+                <div className="relative w-full h-full flex items-center justify-center bg-black">
+                  <iframe
+                    src={`https://drive.google.com/file/d/${gdriveFileId}/preview`}
+                    className="w-full h-full border-0 bg-black"
+                    allow="autoplay; encrypted-media; fullscreen"
+                    allowFullScreen
+                    title={item.contentName || item.filename}
+                  />
+                </div>
+              ) : (
+                <div className="relative w-full h-full flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    src={
+                      gdriveFileId
+                        ? `https://drive.usercontent.google.com/download?id=${gdriveFileId}&export=download&confirm=t`
+                        : `${item.url}`
+                    }
+                    playsInline
+                    preload="metadata"
+                    onClick={togglePlayPause}
+                    className="max-w-full max-h-full w-auto h-auto object-contain cursor-pointer transition-transform"
+                  />
+
+                {/* Stream Error Recovery Overlay */}
+                {videoError && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 z-20 gap-3 p-4 text-center">
+                    <Icon name="error_outline" className="text-4xl text-amber-400" />
+                    <p className="text-xs text-text-prime font-medium max-w-sm">{videoError}</p>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVideoError(null);
+                        setIsBuffering(true);
+                        if (videoRef.current) {
+                          videoRef.current.load();
+                          videoRef.current.play().catch(() => {});
+                        }
+                      }}
+                      className="px-4 py-2 bg-cyan hover:bg-cyan-hover text-slate-950 font-semibold rounded-lg text-xs flex items-center gap-2 transition-colors cursor-pointer shadow-lg"
+                    >
+                      <Icon name="refresh" className="text-base" /> Retry Stream
+                    </button>
+                  </div>
+                )}
 
                 {/* Big Center Play/Pause Ripple Overlay */}
                 <button
@@ -624,6 +756,7 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
                   </div>
                 </div>
               </div>
+              )
             )}
 
             {/* IMAGE VIEWER */}
@@ -698,6 +831,18 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
                     title="PDF Preview"
                     className="w-full h-full border-0 bg-white"
                   />
+                ) : item.tvUrl ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center bg-black relative">
+                    <video
+                      src={item.tvUrl}
+                      controls
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-full h-full max-h-[52vh] object-contain bg-black"
+                    />
+                  </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center gap-4 p-8 text-center">
                     <div className="w-20 h-20 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500">
@@ -778,7 +923,9 @@ export function MediaPreviewModal({ item, onClose }: MediaPreviewModalProps) {
                   {item.type === 'VIDEO'
                     ? duration > 0
                       ? formatTime(duration)
-                      : 'Detecting...'
+                      : isBuffering
+                      ? 'Loading...'
+                      : '00:00'
                     : 'Static Asset'}
                 </div>
               </div>

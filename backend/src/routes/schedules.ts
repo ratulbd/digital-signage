@@ -4,7 +4,7 @@ import { authMiddleware } from '../middleware/auth'
 import { AuthRequest, ROLES, TIERS, rolePowerLevel } from '../types'
 import { ioInstance } from '../services/socket'
 import { logAction } from '../services/audit'
-import { resolvePublicUrl } from '../services/s3'
+import { resolvePublicUrl, isS3Enabled, resolveMediaUrl } from '../services/s3'
 
 const router = Router()
 
@@ -108,6 +108,15 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
 
     if (isRecurring && (!startTime || !endTime)) {
       return res.status(400).json({ error: 'Recurring schedules require startTime and endTime' })
+    }
+
+    if (startDate && endDate && String(endDate).slice(0, 10) < String(startDate).slice(0, 10)) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date' })
+    }
+
+    const isSameDayOrRec = !startDate || !endDate || String(startDate).slice(0, 10) === String(endDate).slice(0, 10) || isRecurring
+    if (startTime && endTime && isSameDayOrRec && String(endTime) <= String(startTime)) {
+      return res.status(400).json({ error: 'End time must be after start time' })
     }
 
     const role = req.user!.role
@@ -394,9 +403,12 @@ router.post('/:id/override', authMiddleware, async (req: AuthRequest, res) => {
     // CENTRAL_ADMIN can override everything
 
     const API_URL = process.env.API_URL || 'http://localhost:3001'
-    const useTvUrl = media.type === 'VIDEO' && media.tvUrl
+    const useTvUrl = Boolean(media.tvUrl)
     const sourceUrl = useTvUrl ? media.tvUrl : media.url
-    const mediaUrl = sourceUrl?.startsWith('http') ? sourceUrl : `${resolvePublicUrl(API_URL, req)}${sourceUrl}`
+    let mediaUrl = sourceUrl?.startsWith('http') ? sourceUrl : `${resolvePublicUrl(API_URL, req)}${sourceUrl}`
+    if (isS3Enabled && sourceUrl) {
+      mediaUrl = await resolveMediaUrl(sourceUrl.replace(/^\//, ''), req)
+    }
 
     if (ioInstance) {
       for (const deviceId of deviceIds as string[]) {

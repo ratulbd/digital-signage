@@ -19,7 +19,7 @@ export async function logAction({
         userId,
         action,
         target,
-        changes: changes || undefined,
+        changes: changes ? JSON.stringify(changes) : undefined,
         ipAddress: ipAddress || null,
       },
     })

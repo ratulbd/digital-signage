@@ -2,6 +2,7 @@ import { Router } from 'express'
 import multer from 'multer'
 import path from 'path'
 import fs from 'fs'
+import { exec } from 'child_process'
 import * as googleTTS from 'google-tts-api'
 import mammoth from 'mammoth'
 import { GoogleGenerativeAI } from '@google/generative-ai'
@@ -21,9 +22,18 @@ import {
   deleteFromS3,
   getPublicFileUrl,
   getSignedFileUrl,
+  resolveMediaUrl,
   fileExistsInS3,
+  S3_BUCKET_NAME,
+  generatePresignedUploadUrl,
+  createMultipartUpload,
+  generatePresignedPartUrl,
+  completeMultipartUpload,
+  abortMultipartUpload,
+  getS3PublicUrl,
 } from '../services/s3'
 import { transcodeForTV } from '../services/transcode'
+import { ioInstance } from '../services/socket'
 
 const router = Router()
 
@@ -214,7 +224,17 @@ router.post('/tts', async (req, res) => {
   }
 })
 
-const storage = multer.memoryStorage()
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const uploadsDir = path.join(__dirname, '../../uploads')
+    if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true })
+    cb(null, uploadsDir)
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9)
+    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname))
+  },
+})
 const upload = multer({ storage })
 
 function detectMediaType(mimeType: string): string | null {
@@ -242,6 +262,491 @@ const mediaInclude = {
   category: { select: { id: true, name: true } },
   contentType: { select: { id: true, name: true } },
 }
+
+// ── Storage Provider Status ──────────────────────────────────────────────────
+router.get('/storage-status', (req, res) => {
+  res.json({
+    gdrive: false,
+    s3: isS3Enabled,
+  })
+})
+
+// ── Pre-signed URL for direct browser → Cloud Storage / Storj upload (bypasses PHP proxy) ──────
+router.post('/presign', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    if (!isS3Enabled) {
+      return res.status(400).json({ error: 'Direct cloud upload (S3) is not configured on this server. Use /upload instead.' })
+    }
+    const { filename } = req.body
+    let contentType = req.body.contentType
+    if (!filename) {
+      return res.status(400).json({ error: 'filename is required' })
+    }
+    const ext = path.extname(filename).toLowerCase()
+    if (!contentType || contentType === 'application/octet-stream') {
+      if (['.mp4', '.m4v'].includes(ext)) contentType = 'video/mp4'
+      else if (['.webm'].includes(ext)) contentType = 'video/webm'
+      else if (['.jpg', '.jpeg'].includes(ext)) contentType = 'image/jpeg'
+      else if (['.png'].includes(ext)) contentType = 'image/png'
+      else if (['.gif'].includes(ext)) contentType = 'image/gif'
+      else if (['.pdf'].includes(ext)) contentType = 'application/pdf'
+      else contentType = contentType || 'application/octet-stream'
+    }
+    const type = detectMediaType(contentType) || detectMediaType(filename)
+    if (!type) return res.status(400).json({ error: 'Unsupported file type' })
+
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9)
+    const safeFilename = 'file-' + uniqueSuffix + ext
+    const s3Key = `uploads/${safeFilename}`
+
+    let presignedUrl = await generatePresignedUploadUrl(s3Key, contentType)
+    const proto = req.headers['x-client-proto'] || req.headers['x-forwarded-proto']
+    if (proto === 'https' && presignedUrl.startsWith('http://')) {
+      presignedUrl = presignedUrl.replace(/^http:\/\//, 'https://')
+    }
+    const publicUrl = await resolveMediaUrl(s3Key, req)
+
+    res.json({ presignedUrl, s3Key, publicUrl, safeFilename })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── DB-less VM Transcode Worker Endpoints (HMAC Authenticated) ──────────────
+router.get('/worker/pending', async (req, res) => {
+  try {
+    const secret = process.env.WORKER_HMAC_SECRET
+    if (!secret || req.headers['x-worker-secret'] !== secret) {
+      return res.status(401).json({ error: 'Unauthorized worker' })
+    }
+    const pending = await prisma.media.findMany({
+      where: {
+        tvFilename: null,
+        OR: [
+          { type: MEDIA_TYPES.VIDEO },
+          { filename: { endsWith: '.pptx' } },
+          { filename: { endsWith: '.ppt' } },
+        ],
+      },
+      select: { id: true, filename: true, url: true, type: true },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    })
+    res.json({ pending })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.post('/worker/complete', async (req, res) => {
+  try {
+    const secret = process.env.WORKER_HMAC_SECRET
+    if (!secret || req.headers['x-worker-secret'] !== secret) {
+      return res.status(401).json({ error: 'Unauthorized worker' })
+    }
+    const { mediaId, tvFilename, tvUrl } = req.body
+    if (!mediaId || !tvFilename || !tvUrl) {
+      return res.status(400).json({ error: 'mediaId, tvFilename, and tvUrl are required' })
+    }
+    const updated = await prisma.media.update({
+      where: { id: mediaId },
+      data: { tvFilename, tvUrl },
+    })
+    if (ioInstance) {
+      ioInstance.emit('SYNC_CONTENT')
+    }
+    res.json({ success: true, id: updated.id, tvFilename, tvUrl })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Confirm upload after browser PUT to Storj completes ─────────────────────────
+router.post('/confirm-upload', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    let { s3Key, safeFilename, contentType, size, categoryId, contentTypeId, contentName } = req.body
+    if (!s3Key || !safeFilename) {
+      return res.status(400).json({ error: 's3Key and safeFilename are required' })
+    }
+    const ext = path.extname(safeFilename).toLowerCase()
+    if (!contentType || contentType === 'application/octet-stream') {
+      if (['.mp4', '.m4v'].includes(ext)) contentType = 'video/mp4'
+      else if (['.webm'].includes(ext)) contentType = 'video/webm'
+      else if (['.jpg', '.jpeg'].includes(ext)) contentType = 'image/jpeg'
+      else if (['.png'].includes(ext)) contentType = 'image/png'
+      else if (['.gif'].includes(ext)) contentType = 'image/gif'
+      else if (['.pdf'].includes(ext)) contentType = 'application/pdf'
+      else contentType = contentType || 'application/octet-stream'
+    }
+
+    const type = detectMediaType(contentType) || detectMediaType(safeFilename)
+    if (!type) return res.status(400).json({ error: 'Unsupported file type' })
+
+    const uploader = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      include: {
+        subcenter: { include: { circle: true } },
+        circle: true,
+      },
+    })
+
+    const companyId = uploader?.companyId
+      || uploader?.circle?.companyId
+      || uploader?.subcenter?.circle?.companyId
+      || null
+
+    const circleId = uploader?.circleId
+      || uploader?.subcenter?.circleId
+      || null
+
+    // Enforce uniqueness
+    if (contentName && categoryId && contentTypeId) {
+      const existing = await prisma.media.findFirst({
+        where: { contentName: contentName.trim(), categoryId, contentTypeId },
+      })
+      if (existing) {
+        return res.status(409).json({
+          error: `Content name "${contentName}" already exists for this category and type`,
+        })
+      }
+    }
+
+    const data: any = {
+      filename: safeFilename,
+      url: `/${s3Key}`,
+      type,
+      size: size || 0,
+      uploadedBy: req.user!.id,
+      companyId,
+      circleId,
+    }
+    if (categoryId) data.categoryId = categoryId
+    if (contentTypeId) data.contentTypeId = contentTypeId
+    if (contentName) data.contentName = contentName
+
+    const media = await prisma.media.create({ data })
+
+    // Background AI extraction for documents
+    if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
+      generateAIContent(media).catch(e => console.error('Background AI content error:', e))
+    }
+    // Background TV transcoding for videos and PowerPoint presentations (handled by VM worker when WORKER_HMAC_SECRET is set)
+    if (!process.env.WORKER_HMAC_SECRET && (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(safeFilename))) {
+      transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
+    }
+
+    await logAction({ userId: req.user!.id, action: 'media.upload.direct', target: `${safeFilename} (${type})` })
+
+    const publicUrl = isS3Enabled
+      ? await resolveMediaUrl(s3Key, req)
+      : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
+    res.status(201).json({ ...media, url: publicUrl })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Multipart Upload: Initialize ─────────────────────────────────────────────
+router.post('/multipart/init', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    if (!isS3Enabled) {
+      return res.status(400).json({ error: 'Direct cloud upload (S3) is not configured on this server.' })
+    }
+    const { filename, size } = req.body
+    let contentType = req.body.contentType
+    if (!filename || !size) {
+      return res.status(400).json({ error: 'filename and size are required' })
+    }
+    const ext = path.extname(filename).toLowerCase()
+    if (!contentType || contentType === 'application/octet-stream') {
+      if (['.mp4', '.m4v'].includes(ext)) contentType = 'video/mp4'
+      else if (['.webm'].includes(ext)) contentType = 'video/webm'
+      else if (['.jpg', '.jpeg'].includes(ext)) contentType = 'image/jpeg'
+      else if (['.png'].includes(ext)) contentType = 'image/png'
+      else if (['.gif'].includes(ext)) contentType = 'image/gif'
+      else if (['.pdf'].includes(ext)) contentType = 'application/pdf'
+      else contentType = contentType || 'application/octet-stream'
+    }
+    const type = detectMediaType(contentType) || detectMediaType(filename)
+    if (!type) return res.status(400).json({ error: 'Unsupported file type' })
+
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9)
+    const safeFilename = 'file-' + uniqueSuffix + ext
+    const s3Key = `uploads/${safeFilename}`
+
+    const uploadId = await createMultipartUpload(s3Key, contentType)
+
+    // Part size: 10 MB
+    const partSize = 10 * 1024 * 1024
+    const totalParts = Math.ceil(size / partSize)
+    const partPromises: Promise<{ partNumber: number; url: string }>[] = []
+
+    const isHttps = req.headers['x-forwarded-proto'] === 'https'
+    for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+      partPromises.push(
+        generatePresignedPartUrl(s3Key, uploadId, partNumber, 7200).then((url) => ({
+          partNumber,
+          url: isHttps && url.startsWith('http://') ? url.replace(/^http:\/\//, 'https://') : url,
+        }))
+      )
+    }
+
+    const parts = await Promise.all(partPromises)
+    res.json({ uploadId, s3Key, safeFilename, partSize, totalParts, parts })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Multipart Upload: Complete ───────────────────────────────────────────────
+router.post('/multipart/complete', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { uploadId, s3Key, safeFilename, size, categoryId, contentTypeId, contentName, parts } = req.body
+    let contentType = req.body.contentType
+    if (!uploadId || !s3Key || !safeFilename || !Array.isArray(parts) || parts.length === 0) {
+      return res.status(400).json({ error: 'uploadId, s3Key, safeFilename, and parts are required' })
+    }
+    const ext = path.extname(safeFilename).toLowerCase()
+    if (!contentType || contentType === 'application/octet-stream') {
+      if (['.mp4', '.m4v'].includes(ext)) contentType = 'video/mp4'
+      else if (['.webm'].includes(ext)) contentType = 'video/webm'
+      else if (['.jpg', '.jpeg'].includes(ext)) contentType = 'image/jpeg'
+      else if (['.png'].includes(ext)) contentType = 'image/png'
+      else if (['.gif'].includes(ext)) contentType = 'image/gif'
+      else if (['.pdf'].includes(ext)) contentType = 'application/pdf'
+      else contentType = contentType || 'application/octet-stream'
+    }
+
+    const type = detectMediaType(contentType) || detectMediaType(safeFilename)
+    if (!type) return res.status(400).json({ error: 'Unsupported file type' })
+
+    // Finalize with Storj S3
+    await completeMultipartUpload(s3Key, uploadId, parts)
+
+    const uploader = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      include: {
+        subcenter: { include: { circle: true } },
+        circle: true,
+      },
+    })
+
+    const companyId = uploader?.companyId
+      || uploader?.circle?.companyId
+      || uploader?.subcenter?.circle?.companyId
+      || null
+
+    const circleId = uploader?.circleId
+      || uploader?.subcenter?.circleId
+      || null
+
+    if (contentName && categoryId && contentTypeId) {
+      const existing = await prisma.media.findFirst({
+        where: { contentName: contentName.trim(), categoryId, contentTypeId },
+      })
+      if (existing) {
+        return res.status(409).json({
+          error: `Content name "${contentName}" already exists for this category and type`,
+        })
+      }
+    }
+
+    const data: any = {
+      filename: safeFilename,
+      url: `/${s3Key}`,
+      type,
+      size: size || 0,
+      uploadedBy: req.user!.id,
+      companyId,
+      circleId,
+    }
+    if (categoryId) data.categoryId = categoryId
+    if (contentTypeId) data.contentTypeId = contentTypeId
+    if (contentName) data.contentName = contentName
+
+    const media = await prisma.media.create({ data })
+
+    if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
+      generateAIContent(media).catch(e => console.error('Background AI content error:', e))
+    }
+    if (type === MEDIA_TYPES.VIDEO) {
+      transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
+    }
+
+    await logAction({ userId: req.user!.id, action: 'media.upload.multipart', target: `${safeFilename} (${type})` })
+
+    const publicUrl = isS3Enabled
+      ? await resolveMediaUrl(s3Key, req)
+      : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
+    res.status(201).json({ ...media, url: publicUrl })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Multipart Upload: Abort ─────────────────────────────────────────────────
+router.post('/multipart/abort', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { uploadId, s3Key } = req.body
+    if (uploadId && s3Key) {
+      await abortMultipartUpload(s3Key, uploadId)
+    }
+    res.json({ success: true })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Chunked Upload (splits large files into small pieces to bypass proxy buffering) ──
+
+// multer instance for chunks — stored to temp dir, no size limit per chunk
+const chunkStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const tmpDir = path.join(__dirname, '../../uploads/.chunks')
+    if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true })
+    cb(null, tmpDir)
+  },
+  filename: (req, file, cb) => {
+    // Name: <uploadId>-<chunkIndex>
+    const { uploadId, chunkIndex } = req.body
+    cb(null, `${uploadId}-${chunkIndex}`)
+  },
+})
+const chunkUpload = multer({ storage: chunkStorage })
+
+// POST /api/media/upload-chunk  — receive one chunk
+router.post('/upload-chunk', authMiddleware, chunkUpload.single('chunk'), async (req: AuthRequest, res) => {
+  try {
+    const { uploadId, chunkIndex, totalChunks } = req.body
+    if (!uploadId || chunkIndex === undefined || !totalChunks) {
+      return res.status(400).json({ error: 'uploadId, chunkIndex, totalChunks are required' })
+    }
+    if (!req.file) return res.status(400).json({ error: 'No chunk data' })
+    // Chunk saved by diskStorage — just acknowledge
+    res.json({ received: true, chunkIndex: Number(chunkIndex) })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// POST /api/media/upload-chunk/finalize — assemble chunks and create media record
+router.post('/upload-chunk/finalize', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { uploadId, totalChunks, originalFilename, contentType, categoryId, contentTypeId, contentName, totalSize } = req.body
+    if (!uploadId || !totalChunks || !originalFilename || !contentType) {
+      return res.status(400).json({ error: 'uploadId, totalChunks, originalFilename, contentType are required' })
+    }
+
+    const type = detectMediaType(contentType)
+    if (!type) return res.status(400).json({ error: 'Unsupported file type' })
+
+    const tmpDir = path.join(__dirname, '../../uploads/.chunks')
+    const uploadsDir = path.join(__dirname, '../../uploads')
+    if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true })
+
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9)
+    const ext = path.extname(originalFilename)
+    const filename = 'file-' + uniqueSuffix + ext
+    const finalPath = path.join(uploadsDir, filename)
+    const s3Key = `uploads/${filename}`
+
+    // Assemble chunks in order
+    const writeStream = fs.createWriteStream(finalPath)
+    for (let i = 0; i < Number(totalChunks); i++) {
+      const chunkPath = path.join(tmpDir, `${uploadId}-${i}`)
+      if (!fs.existsSync(chunkPath)) {
+        return res.status(400).json({ error: `Missing chunk ${i} — upload incomplete` })
+      }
+      await new Promise<void>((resolve, reject) => {
+        const readStream = fs.createReadStream(chunkPath)
+        readStream.pipe(writeStream, { end: false })
+        readStream.on('end', resolve)
+        readStream.on('error', reject)
+      })
+    }
+    writeStream.end()
+    await new Promise<void>((resolve) => writeStream.on('finish', resolve))
+
+    // Clean up chunk files
+    for (let i = 0; i < Number(totalChunks); i++) {
+      const chunkPath = path.join(tmpDir, `${uploadId}-${i}`)
+      fs.unlink(chunkPath, () => {})
+    }
+
+    // Upload to S3 if enabled
+    if (isS3Enabled) {
+      const buffer = fs.readFileSync(finalPath)
+      await uploadToS3(s3Key, buffer, contentType)
+      fs.unlink(finalPath, () => {})
+    } else {
+      // FastStart optimization for MP4
+      if (type === MEDIA_TYPES.VIDEO && ext.toLowerCase() === '.mp4') {
+        const scriptPaths = [
+          '/home/sbmoffic/public_html/api/faststart.py',
+          path.join(__dirname, '../../faststart.py'),
+          path.join(__dirname, '../../../scripts/faststart.py'),
+        ]
+        const script = scriptPaths.find(p => fs.existsSync(p))
+        if (script) {
+          const py = fs.existsSync('/bin/python3') ? '/bin/python3' : 'python3'
+          await new Promise<void>((resolve) => {
+            exec(`${py} "${script}" "${finalPath}"`, (err) => {
+              if (err) console.warn('[FastStart] Warning:', err.message)
+              resolve()
+            })
+          })
+        }
+      }
+    }
+
+    // Resolve uploader hierarchy
+    const uploader = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      include: { subcenter: { include: { circle: true } }, circle: true },
+    })
+    const companyId = uploader?.companyId || uploader?.circle?.companyId || uploader?.subcenter?.circle?.companyId || null
+    const circleId = uploader?.circleId || uploader?.subcenter?.circleId || null
+
+    // Uniqueness check
+    if (contentName && categoryId && contentTypeId) {
+      const existing = await prisma.media.findFirst({
+        where: { contentName: contentName.trim(), categoryId, contentTypeId },
+      })
+      if (existing) {
+        return res.status(409).json({ error: `Content name "${contentName}" already exists for this category and type` })
+      }
+    }
+
+    const data: any = {
+      filename,
+      url: `/${s3Key}`,
+      type,
+      size: totalSize || 0,
+      uploadedBy: req.user!.id,
+      companyId,
+      circleId,
+    }
+    if (categoryId) data.categoryId = categoryId
+    if (contentTypeId) data.contentTypeId = contentTypeId
+    if (contentName) data.contentName = contentName
+
+    const media = await prisma.media.create({ data })
+
+    if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
+      generateAIContent(media).catch(e => console.error('Background AI content error:', e))
+    }
+    if (type === MEDIA_TYPES.VIDEO) {
+      transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
+    }
+
+    const url = isS3Enabled
+      ? getS3PublicUrl(s3Key)
+      : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
+    res.status(201).json({ ...media, url })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
 
 // ── Upload ────────────────────────────────────────────────────────────────────
 router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRequest, res) => {
@@ -272,17 +777,39 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
       || uploader?.subcenter?.circleId
       || null
 
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9)
-    const filename = req.file.fieldname + '-' + uniqueSuffix + path.extname(req.file.originalname)
+    // File is already on disk via diskStorage — use the path multer provided
+    const filename = req.file.filename
+    const diskFilePath = req.file.path
     const s3Key = `uploads/${filename}`
 
-    // Upload to S3 if enabled, otherwise fall back to local disk
+    // Upload to S3 if enabled, otherwise file is already in the uploads dir
     if (isS3Enabled) {
-      await uploadToS3(s3Key, req.file.buffer, mimeType)
+      const fileBuffer = fs.readFileSync(diskFilePath)
+      await uploadToS3(s3Key, fileBuffer, mimeType)
+      // Clean up local temp file after S3 upload
+      fs.unlink(diskFilePath, () => {})
     } else {
-      const uploadsDir = path.join(__dirname, '../../uploads')
-      if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true })
-      fs.writeFileSync(path.join(uploadsDir, filename), req.file.buffer)
+      const filePath = diskFilePath // already saved to uploads/ by multer
+
+      // Automatically optimize MP4 files with FastStart (moov atom at head) for instant web playback
+      if (type === MEDIA_TYPES.VIDEO && path.extname(filename).toLowerCase() === '.mp4') {
+        const scriptPaths = [
+          '/home/sbmoffic/public_html/api/faststart.py',
+          path.join(__dirname, '../../faststart.py'),
+          path.join(__dirname, '../../../scripts/faststart.py'),
+        ]
+        const script = scriptPaths.find(p => fs.existsSync(p))
+        if (script) {
+          const py = fs.existsSync('/bin/python3') ? '/bin/python3' : 'python3'
+          await new Promise<void>((resolve) => {
+            exec(`${py} "${script}" "${filePath}"`, (err) => {
+              if (err) console.warn('[FastStart] Warning:', err.message)
+              else console.log('[FastStart] Web streaming optimization complete for', filename)
+              resolve()
+            })
+          })
+        }
+      }
     }
 
     const data: any = {
@@ -322,8 +849,8 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
 
-    // Trigger TV-optimized transcoding in background for videos
-    if (type === MEDIA_TYPES.VIDEO) {
+    // Trigger TV-optimized transcoding in background for videos and PowerPoint presentations
+    if (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(filename)) {
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
 
@@ -346,7 +873,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
       let url = m.url
       if (!m.url?.startsWith('http')) {
         if (isS3Enabled) {
-          url = getPublicFileUrl(m.url.replace(/^\//, ''))
+          url = await resolveMediaUrl(m.url.replace(/^\//, ''), req)
         } else {
           url = `${API_URL}${m.url}`
         }
@@ -354,7 +881,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
       let tvUrl = m.tvUrl
       if (tvUrl && !tvUrl.startsWith('http')) {
         if (isS3Enabled) {
-          tvUrl = getPublicFileUrl(tvUrl.replace(/^\//, ''))
+          tvUrl = await resolveMediaUrl(tvUrl.replace(/^\//, ''), req)
         } else {
           tvUrl = `${API_URL}${tvUrl}`
         }
@@ -363,12 +890,17 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
     }
 
     const filterExisting = async (items: any[]) => {
+      if (process.env.S3_PUBLIC_ENDPOINT) {
+        return items
+      }
       if (isS3Enabled) {
         const checks = await Promise.all(
-          items.map(async (m) => ({
-            m,
-            exists: await fileExistsInS3(m.url.replace(/^\//, '')),
-          }))
+          items.map(async (m) => {
+            return {
+              m,
+              exists: await fileExistsInS3(m.url.replace(/^\//, '')),
+            }
+          })
         )
         return checks.filter((c) => c.exists).map((c) => c.m)
       }
@@ -648,7 +1180,7 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res) => {
     let url = media.url
     if (!media.url?.startsWith('http')) {
       if (isS3Enabled) {
-        url = getPublicFileUrl(s3Key)
+        url = await resolveMediaUrl(s3Key, req)
       } else {
         url = `${process.env.API_URL || 'http://localhost:3001'}${media.url}`
       }
@@ -705,7 +1237,7 @@ const handleMediaPublish = async (req: AuthRequest, res: any) => {
     let url = updated.url
     if (!updated.url?.startsWith('http')) {
       if (isS3Enabled) {
-        url = getPublicFileUrl(updated.url.replace(/^\//, ''))
+        url = await resolveMediaUrl(updated.url.replace(/^\//, ''), req)
       } else {
         url = `${process.env.API_URL || 'http://localhost:3001'}${updated.url}`
       }

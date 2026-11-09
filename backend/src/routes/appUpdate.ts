@@ -8,10 +8,10 @@ const router = Router()
 
 // Default fallback configuration if server.json is not present
 const DEFAULT_CONFIG = {
-  versionCode: 5,
-  versionName: '1.4',
-  apkUrl: 'https://tv.sbmoffice.net/MPL-Dash-TV.apk',
-  releaseNotes: 'Cancel/Exit/Reset 3-way dialog, persistent pairing preservation across app exits, and custom Metal brand app icon and TV launcher banner.'
+  versionCode: 6,
+  versionName: '1.5',
+  apkUrl: 'http://202.74.241.50:8888/tv/MPL-Dash-TV.apk',
+  releaseNotes: 'Migrated default server to 202.74.241.50:8888 with single-port multiplexing and local MinIO streaming.'
 }
 
 function loadServerConfig() {

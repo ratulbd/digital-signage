@@ -205,7 +205,7 @@ export default function MediaPage() {
       progress: 0,
       loaded: 0,
       total: totalBytes,
-      speed: 'Starting...',
+      speed: 'Connecting...',
       eta: 'Estimating...',
       stage: 'uploading',
     });
@@ -216,54 +216,193 @@ export default function MediaPage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const formData = new FormData();
-    formData.append('file', uploadFile);
-    formData.append('categoryId', uploadCategoryId);
-    formData.append('contentTypeId', uploadTypeId);
-    if (uploadContentName.trim()) formData.append('contentName', uploadContentName.trim());
+    let currentUploadId: string | null = null;
+    let currentS3Key: string | null = null;
 
     try {
-      await api.post('/media/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        signal: controller.signal,
-        onUploadProgress: (progressEvent) => {
-          const loaded = progressEvent.loaded || 0;
-          const total = progressEvent.total || totalBytes;
-          const pct = Math.min(Math.round((loaded * 100) / total), 100);
+      // ── Direct Cloud Upload (Storj S3) ──────────────────────────────────
+      const ext = uploadFile.name.substring(uploadFile.name.lastIndexOf('.')).toLowerCase();
+      const inferredContentType = uploadFile.type || (
+        ['.mp4', '.m4v'].includes(ext) ? 'video/mp4' :
+        ['.webm'].includes(ext) ? 'video/webm' :
+        ['.jpg', '.jpeg'].includes(ext) ? 'image/jpeg' :
+        ['.png'].includes(ext) ? 'image/png' :
+        ['.gif'].includes(ext) ? 'image/gif' :
+        ['.pdf'].includes(ext) ? 'application/pdf' :
+        'application/octet-stream'
+      );
 
-          const now = performance.now();
-          const timeDiff = (now - lastTimeRef.current) / 1000;
+      if (true) {
+        const MULTIPART_THRESHOLD = 2000 * 1024 * 1024; // 2000 MB (use direct single PUT to VM MinIO)
 
-          let speedStr = '';
-          let etaStr = '';
+        if (uploadFile.size <= MULTIPART_THRESHOLD) {
+          // ── Single Direct S3 Upload for smaller files ──
+          const presignRes = await api.post('/media/presign', {
+            filename: uploadFile.name,
+            contentType: inferredContentType,
+          }, { signal: controller.signal, timeout: 30000 });
+          const presignResult = presignRes.data;
 
-          if (timeDiff >= 0.3 || loaded === total) {
-            const bytesDiff = loaded - lastLoadedRef.current;
-            const bytesPerSec = timeDiff > 0 ? bytesDiff / timeDiff : 0;
-            speedStr = bytesPerSec > 0 ? `${formatFileSize(bytesPerSec)}/s` : '';
-
-            const remainingBytes = Math.max(0, total - loaded);
-            if (bytesPerSec > 0 && remainingBytes > 0) {
-              const remainingSec = Math.ceil(remainingBytes / bytesPerSec);
-              etaStr = remainingSec < 60 ? `~${remainingSec}s left` : `~${Math.ceil(remainingSec / 60)}m left`;
-            } else if (pct >= 100) {
-              etaStr = 'Finalizing...';
-            }
-
-            lastLoadedRef.current = loaded;
-            lastTimeRef.current = now;
+          if (!presignResult?.presignedUrl) {
+            throw new Error('Failed to obtain direct upload URL from storage server');
           }
 
-          setUploadState((prev) => ({
-            progress: pct,
-            loaded,
-            total,
-            speed: speedStr || prev.speed,
-            eta: etaStr || prev.eta,
-            stage: pct >= 100 ? 'processing' : 'uploading',
-          }));
-        },
-      });
+          await new Promise<void>((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('PUT', presignResult.presignedUrl);
+            xhr.setRequestHeader('Content-Type', inferredContentType);
+            xhr.upload.onprogress = (e) => {
+              if (controller.signal.aborted) { xhr.abort(); return; }
+              const loaded = e.loaded || 0; const total = e.total || totalBytes;
+              const pct = Math.min(Math.round((loaded * 100) / total), 99);
+              const now = performance.now(); const timeDiff = (now - lastTimeRef.current) / 1000;
+              let speedStr = ''; let etaStr = '';
+              if (timeDiff >= 0.3) {
+                const bps = (loaded - lastLoadedRef.current) / timeDiff;
+                speedStr = bps > 0 ? `${formatFileSize(bps)}/s` : '';
+                const rem = Math.max(0, total - loaded);
+                if (bps > 0 && rem > 0) { const s = Math.ceil(rem / bps); etaStr = s < 60 ? `~${s}s left` : `~${Math.ceil(s / 60)}m left`; }
+                lastLoadedRef.current = loaded; lastTimeRef.current = now;
+              }
+              setUploadState((prev) => ({ progress: pct, loaded, total, speed: speedStr || prev.speed, eta: etaStr || prev.eta, stage: 'uploading' }));
+            };
+            xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Direct cloud upload failed: HTTP ${xhr.status}`));
+            xhr.onerror = () => reject(new Error('Network error during direct cloud upload to Storj'));
+            xhr.onabort = () => reject(new Error('Upload cancelled'));
+            controller.signal.addEventListener('abort', () => xhr.abort());
+            xhr.send(uploadFile);
+          });
+
+          // Confirm upload metadata with backend
+          setUploadState((prev) => ({ ...prev, progress: 99, stage: 'processing', eta: 'Saving metadata...' }));
+          await api.post('/media/confirm-upload', {
+            s3Key: presignResult.s3Key,
+            safeFilename: presignResult.safeFilename,
+            contentType: inferredContentType,
+            size: uploadFile.size,
+            categoryId: uploadCategoryId,
+            contentTypeId: uploadTypeId,
+            contentName: uploadContentName.trim() || undefined,
+          }, { signal: controller.signal });
+        } else {
+          // ── Parallel Multi-Stream Multipart Upload for large files (High Speed Pipeline) ──
+          const initRes = await api.post('/media/multipart/init', {
+            filename: uploadFile.name,
+            size: uploadFile.size,
+            contentType: inferredContentType,
+          }, { signal: controller.signal, timeout: 30000 });
+
+          const { uploadId, s3Key, safeFilename, partSize, parts } = initRes.data;
+          if (!uploadId || !Array.isArray(parts) || parts.length === 0) {
+            throw new Error('Failed to initialize multipart cloud upload');
+          }
+          currentUploadId = uploadId;
+          currentS3Key = s3Key;
+
+          const partBytesLoaded = new Array(parts.length).fill(0);
+          const completedParts: Array<{ PartNumber: number; ETag: string }> = [];
+
+          const updateAggregatedProgress = () => {
+            const currentLoaded = partBytesLoaded.reduce((acc, bytes) => acc + bytes, 0);
+            const pct = Math.min(Math.round((currentLoaded * 100) / totalBytes), 99);
+            const now = performance.now();
+            const timeDiff = (now - lastTimeRef.current) / 1000;
+            let speedStr = '';
+            let etaStr = '';
+            if (timeDiff >= 0.3) {
+              const bps = (currentLoaded - lastLoadedRef.current) / timeDiff;
+              speedStr = bps > 0 ? `${formatFileSize(bps)}/s` : '';
+              const rem = Math.max(0, totalBytes - currentLoaded);
+              if (bps > 0 && rem > 0) {
+                const s = Math.ceil(rem / bps);
+                etaStr = s < 60 ? `~${s}s left` : `~${Math.ceil(s / 60)}m left`;
+              }
+              lastLoadedRef.current = currentLoaded;
+              lastTimeRef.current = now;
+            }
+            setUploadState((prev) => ({
+              progress: pct,
+              loaded: currentLoaded,
+              total: totalBytes,
+              speed: speedStr || prev.speed,
+              eta: etaStr || prev.eta,
+              stage: 'uploading',
+            }));
+          };
+
+          const uploadSinglePart = (partItem: { partNumber: number; url: string }, index: number) => {
+            const start = index * partSize;
+            const end = Math.min(start + partSize, uploadFile.size);
+            const chunk = uploadFile.slice(start, end);
+
+            return new Promise<void>((resolve, reject) => {
+              if (controller.signal.aborted) {
+                return reject(new Error('Upload cancelled'));
+              }
+              const xhr = new XMLHttpRequest();
+              xhr.open('PUT', partItem.url);
+
+              xhr.upload.onprogress = (e) => {
+                if (controller.signal.aborted) { xhr.abort(); return; }
+                partBytesLoaded[index] = e.loaded || 0;
+                updateAggregatedProgress();
+              };
+
+              xhr.onload = () => {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  partBytesLoaded[index] = chunk.size;
+                  updateAggregatedProgress();
+                  const rawEtag = xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag') || '';
+                  const cleanEtag = rawEtag.replace(/^"+|"+$/g, '');
+                  if (!cleanEtag) {
+                    return reject(new Error(`Missing ETag header on part ${partItem.partNumber}`));
+                  }
+                  completedParts.push({ PartNumber: partItem.partNumber, ETag: `"${cleanEtag}"` });
+                  resolve();
+                } else {
+                  reject(new Error(`Part ${partItem.partNumber} failed: HTTP ${xhr.status}`));
+                }
+              };
+
+              xhr.onerror = () => reject(new Error(`Network error on part ${partItem.partNumber}`));
+              xhr.onabort = () => reject(new Error('Upload cancelled'));
+              controller.signal.addEventListener('abort', () => xhr.abort());
+
+              xhr.send(chunk);
+            });
+          };
+
+          // 4 concurrent parallel streams across transatlantic link
+          const CONCURRENCY = 4;
+          let nextIndex = 0;
+
+          const worker = async () => {
+            while (nextIndex < parts.length) {
+              if (controller.signal.aborted) throw new Error('Upload cancelled');
+              const currentIndex = nextIndex++;
+              const partItem = parts[currentIndex];
+              await uploadSinglePart(partItem, currentIndex);
+            }
+          };
+
+          const workers = Array.from({ length: Math.min(CONCURRENCY, parts.length) }, () => worker());
+          await Promise.all(workers);
+
+          // Finalize multipart assembly directly on Storj S3
+          setUploadState((prev) => ({ ...prev, progress: 99, stage: 'processing', eta: 'Assembling cloud storage...' }));
+          await api.post('/media/multipart/complete', {
+            uploadId,
+            s3Key,
+            safeFilename,
+            contentType: inferredContentType,
+            size: uploadFile.size,
+            categoryId: uploadCategoryId,
+            contentTypeId: uploadTypeId,
+            contentName: uploadContentName.trim() || undefined,
+            parts: completedParts,
+          }, { signal: controller.signal });
+        }
+      }
 
       setUploadState((prev) => ({
         ...prev,
@@ -284,10 +423,13 @@ export default function MediaPage() {
         fetchMedia();
       }, 700);
     } catch (err: any) {
+      if (currentUploadId && currentS3Key) {
+        api.post('/media/multipart/abort', { uploadId: currentUploadId, s3Key: currentS3Key }).catch(() => {});
+      }
       if (controller.signal.aborted) {
         setError('Upload cancelled');
       } else {
-        setError(err.response?.data?.error || 'Upload failed');
+        setError(err.response?.data?.error || err.message || 'Upload failed');
       }
       setUploadState((prev) => ({ ...prev, stage: 'error' }));
       setUploading(false);
@@ -664,13 +806,19 @@ export default function MediaPage() {
                                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan opacity-75"></span>
                                   <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan"></span>
                                 </span>
-                                <span className="text-xs font-semibold text-text-prime">Uploading to cloud...</span>
+                                <span className="text-xs font-semibold text-text-prime">
+                                  {uploadFile && uploadFile.size > 20 * 1024 * 1024
+                                    ? '⚡ Multi-Stream Cloud Upload (4x Turbo)...'
+                                    : '⚡ Direct Cloud Upload...'}
+                                </span>
                               </>
                             )}
                             {uploadState.stage === 'processing' && (
                               <>
                                 <Icon name="sync" className="text-sm text-amber-500 animate-spin" />
-                                <span className="text-xs font-semibold text-amber-600">Processing on server...</span>
+                                <span className="text-xs font-semibold text-amber-600">
+                                  {uploadState.eta || 'Registering media...'}
+                                </span>
                               </>
                             )}
                             {uploadState.stage === 'success' && (

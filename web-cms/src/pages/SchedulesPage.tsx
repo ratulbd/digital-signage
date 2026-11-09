@@ -104,8 +104,64 @@ export default function SchedulesPage() {
     setIsRecurring(false);
   };
 
+  const addMinutesToTime = (timeStr: string, mins: number) => {
+    const [hStr, mStr] = timeStr.split(':');
+    const total = Math.min(23 * 60 + 59, (parseInt(hStr || '0', 10) * 60) + parseInt(mStr || '0', 10) + mins);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+  };
+
+  const isSameDayOrRecurring = !startDate || !endDate || startDate === endDate || isRecurring;
+
+  const handleStartDateChange = (val: string) => {
+    setStartDate(val);
+    if (val && endDate && endDate < val) {
+      setEndDate(val);
+    }
+  };
+
+  const handleEndDateChange = (val: string) => {
+    if (val && startDate && val < startDate) {
+      setError('End date cannot be earlier than start date');
+      setEndDate(startDate);
+      return;
+    }
+    setError('');
+    setEndDate(val);
+  };
+
+  const handleStartTimeChange = (val: string) => {
+    setStartTime(val);
+    if (val && isSameDayOrRecurring && endTime && endTime <= val) {
+      setEndTime(addMinutesToTime(val, 3));
+    }
+  };
+
+  const handleEndTimeChange = (val: string) => {
+    if (val && isSameDayOrRecurring && startTime && val <= startTime) {
+      setError('End time must be after start time');
+      setEndTime(addMinutesToTime(startTime, 1));
+      return;
+    }
+    setError('');
+    setEndTime(val);
+  };
+
+  const validateWindow = () => {
+    if (startDate && endDate && endDate < startDate) {
+      setError('End date cannot be earlier than start date');
+      return false;
+    }
+    if (startTime && endTime && isSameDayOrRecurring && endTime <= startTime) {
+      setError('End time must be after start time');
+      return false;
+    }
+    return true;
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validateWindow()) return;
     setSaving(true);
     try {
       await api.post('/schedules', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
@@ -121,6 +177,7 @@ export default function SchedulesPage() {
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSchedule) return;
+    if (!validateWindow()) return;
     setSaving(true);
     try {
       await api.post('/schedules/' + editingSchedule.id + '/update', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
@@ -244,21 +301,21 @@ export default function SchedulesPage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="aether-label">Start Date</label>
-                    <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="aether-input" />
+                    <input type="date" value={startDate} onChange={e => handleStartDateChange(e.target.value)} className="aether-input" />
                   </div>
                   <div>
                     <label className="aether-label">End Date</label>
-                    <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="aether-input" />
+                    <input type="date" value={endDate} min={startDate || undefined} onChange={e => handleEndDateChange(e.target.value)} className="aether-input" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="aether-label">Start Time</label>
-                    <input type="time" value={startTime} onChange={e => setStartTime(e.target.value)} className="aether-input" />
+                    <input type="time" value={startTime} onChange={e => handleStartTimeChange(e.target.value)} className="aether-input" />
                   </div>
                   <div>
                     <label className="aether-label">End Time</label>
-                    <input type="time" value={endTime} onChange={e => setEndTime(e.target.value)} className="aether-input" />
+                    <input type="time" value={endTime} min={isSameDayOrRecurring && startTime ? addMinutesToTime(startTime, 1) : undefined} onChange={e => handleEndTimeChange(e.target.value)} className="aether-input" />
                   </div>
                 </div>
               </div>

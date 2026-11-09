@@ -204,7 +204,7 @@ model AuditLog {
   userId    String
   action    String
   target    String
-  changes   Json?
+  changes   String?
   ipAddress String?
   timestamp DateTime @default(now())
 }

@@ -1,0 +1,39 @@
+# 04_TRD.md — Technical Requirements & API/Module Contracts
+
+## 1. Locked Tech Stack & Versions
+| Layer | Technology | Location | Port / Runtime |
+| :--- | :--- | :--- | :--- |
+| **Backend API** | Node.js + Express + TypeScript + Socket.io | [`backend/`](file:///d:/AI%20Project/Digital%20Dashboard/backend) | Port `3001` |
+| **ORM & Database** | Prisma ORM (`sqlite` local/cPanel or `postgresql` Docker) | [`backend/prisma/schema.prisma`](file:///d:/AI%20Project/Digital%20Dashboard/backend/prisma/schema.prisma) | SQLite / `:5432` |
+| **Pub/Sub & Cache** | Redis (`ioredis` + `@socket.io/redis-adapter`) | `backend/src/services/redis.ts` | Port `6379` (optional fallback) |
+| **Media Storage** | Local `uploads/` + S3/MinIO | `backend/src/services/s3.ts` | Multi-provider |
+| **Web CMS** | React 19 + Vite + Tailwind CSS + Lucide Icons | [`web-cms/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms) & [`web-cms-light/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms-light) | Port `3000` |
+| **Web TV Player** | Vanilla JS + Socket.io Client + Service Worker Cache API | [`android-tv/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv) | Port `3002` |
+| **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK |
+| **Observability** | Prometheus (`prom-client`) + Grafana | [`monitoring/`](file:///d:/AI%20Project/Digital%20Dashboard/monitoring) | `/metrics` |
+
+---
+
+## 2. Repository Module Responsibilities
+- **`backend/src/middleware/auth.ts`:** JWT verification (`authMiddleware`, `deviceAuthMiddleware`) and hierarchical role guards (`requireCentralAdmin`, `requireCompanyAdmin`, `requireCircleAdmin`, `requireAnyAdmin`).
+- **`backend/src/types/index.ts`:** Defines `rolePowerLevel` (`CENTRAL_ADMIN: 4`, `COMPANY_ADMIN: 3`, `CIRCLE_ADMIN: 2`, `SUBCENTER_ADMIN: 1`).
+- **`backend/src/services/s3.ts`:** Handles S3/MinIO presigned/multipart uploads with automatic URL resolution (`resolveMediaUrl`).
+- **`backend/src/services/audit.ts`:** Central `logAction` helper invoked across 17+ route handlers to persist administrative mutations in `AuditLog`.
+- **`android-tv-native/.../PlayerActivity.kt`:** Native playback engine managing `playCurrent`, `connectSocket`, `loadSchedule`, `updateActiveSchedule`, `reportPlayback`, and OTA APK self-update (`checkForUpdate`).
+
+---
+
+## 3. Core API & Socket Contracts
+- **Auth:** `POST /api/auth/login`, `GET /api/auth/me`, verification & password update endpoints.
+- **Hierarchy:** `/api/companies`, `/api/circles`, `/api/subcenters`, `/api/users`.
+- **Media:** `GET /api/media`, `POST /api/media/upload`, `POST /api/media/presign`, `POST /api/media/confirm-upload`, `POST /api/media/multipart/init`, `POST /api/media/multipart/complete`, `POST /api/media/:id/publish`, `DELETE /api/media/:id` (plus `POST /api/media/:id/delete` for cPanel WAF compatibility).
+- **Devices & Pairing:** `GET /api/devices`, `POST /api/devices/register`, `GET /api/devices/:id/schedule`, `POST /api/devices/:id/heartbeat`, `POST /api/devices/:id/playback`.
+- **Socket.io Events:**
+  - *Client → Server:* `register`, `heartbeat`, `playback_started`, `playback_ended`.
+  - *Server → Client:* `PLAY_OVERRIDE`, `RESUME_SCHEDULE`, `SYNC_CONTENT`.
+
+---
+
+## 4. Security & Performance Constraints
+- **Firewall-Safe Method Fallbacks:** Shared hosting / cPanel ModSecurity often blocks `DELETE`/`PUT`; keep `POST .../:id/delete` alias routes intact alongside `DELETE .../:id`.
+- **TV Video Transcoding:** High-bitrate uploads are transcoded to 720p H.264 (`tvFilename` / `tvUrl`) so low-power Android TV boxes decode smoothly without frame drops.

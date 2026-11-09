@@ -60,17 +60,27 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
     const creatorPower = rolePowerLevel(req.user!.role)
     const targetPower = rolePowerLevel(role)
 
+    const isCentral = req.user?.role === ROLES.CENTRAL_ADMIN
+    const isCompanyAdmin = req.user?.role === ROLES.COMPANY_ADMIN
+
     // CENTRAL_ADMIN can create anyone (including other CENTRAL_ADMIN)
-    // Others can only create roles below theirs
-    if (req.user?.role !== ROLES.CENTRAL_ADMIN && targetPower >= creatorPower) {
+    // COMPANY_ADMIN can create users within their own company up to COMPANY_ADMIN
+    // Others can only create roles strictly below theirs
+    const allowedToCreate =
+      isCentral ||
+      (isCompanyAdmin && targetPower <= creatorPower) ||
+      (targetPower < creatorPower)
+
+    if (!allowedToCreate) {
       return res.status(403).json({ error: 'Cannot create a user with equal or higher role than yours' })
     }
 
     // Validate scope
     if (role === ROLES.COMPANY_ADMIN) {
-      if (!companyId) return res.status(400).json({ error: 'companyId required for COMPANY_ADMIN' })
-      if (req.user?.role !== ROLES.CENTRAL_ADMIN) {
-        return res.status(403).json({ error: 'Only CENTRAL_ADMIN can create COMPANY_ADMIN users' })
+      const targetCompanyId = companyId || req.user?.companyId
+      if (!targetCompanyId) return res.status(400).json({ error: 'companyId required for COMPANY_ADMIN' })
+      if (!isCentral && (!isCompanyAdmin || req.user?.companyId !== targetCompanyId)) {
+        return res.status(403).json({ error: 'Can only create COMPANY_ADMIN users within your own company' })
       }
     }
 
@@ -225,9 +235,27 @@ const handleUserUpdate = async (req: AuthRequest, res: any) => {
     if (password) {
       updateData.passwordHash = await bcrypt.hash(password, 10)
     }
-    // Only higher power can change roles
-    if (role && id !== req.user!.id && creatorPower > rolePowerLevel(role)) {
-      updateData.role = role
+    // Role modification permissions:
+    // - Cannot change own role (prevent self-lockout)
+    // - CENTRAL_ADMIN can assign any role
+    // - COMPANY_ADMIN can assign COMPANY_ADMIN, CIRCLE_ADMIN, SUBCENTER_ADMIN to users in their own company
+    // - Others can only assign roles strictly lower than their power
+    if (role && id !== req.user!.id) {
+      const newRolePower = rolePowerLevel(role)
+      const canChangeRole =
+        isCentral ||
+        (isCompanyAdmin && target.companyId === req.user!.companyId && newRolePower <= creatorPower) ||
+        (creatorPower > targetPower && creatorPower > newRolePower)
+
+      if (canChangeRole) {
+        updateData.role = role
+        if (role === ROLES.COMPANY_ADMIN) {
+          updateData.circleId = null
+          updateData.subcenterId = null
+        }
+      } else {
+        return res.status(403).json({ error: 'Forbidden: Insufficient permissions to assign this role' })
+      }
     }
 
     const user = await prisma.user.update({

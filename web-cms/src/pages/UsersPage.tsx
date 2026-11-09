@@ -68,9 +68,10 @@ export default function UsersPage() {
 
   const creatableRoles: UserRole[] = (
     ['CENTRAL_ADMIN', 'COMPANY_ADMIN', 'CIRCLE_ADMIN', 'SUBCENTER_ADMIN'] as UserRole[]
-  ).filter(r => me?.role === 'CENTRAL_ADMIN' || ROLE_POWER[r] < myPower);
+  ).filter(r => me?.role === 'CENTRAL_ADMIN' || (me?.role === 'COMPANY_ADMIN' && ROLE_POWER[r] <= myPower) || ROLE_POWER[r] < myPower);
 
   const canAddUser = myPower >= ROLE_POWER['COMPANY_ADMIN'];
+  const canEditRole = !editingId || (editingId !== me?.id && (me?.role === 'CENTRAL_ADMIN' || me?.role === 'COMPANY_ADMIN'));
 
   const fetchData = () => {
     setIsLoading(true);
@@ -87,7 +88,14 @@ export default function UsersPage() {
     e.preventDefault(); setSaving(true); setError('');
     try {
       if (editingId) {
-        await api.post('/users/' + editingId + '/update', { name, email, password: password || undefined });
+        await api.post('/users/' + editingId + '/update', {
+          name,
+          email,
+          password: password || undefined,
+          role: canEditRole ? role : undefined,
+          circleId: (role === 'CIRCLE_ADMIN' || role === 'SUBCENTER_ADMIN') ? (selCircleId || null) : null,
+          subcenterId: role === 'SUBCENTER_ADMIN' ? (selSubcenterId || null) : null,
+        });
       } else {
         await api.post('/users', {
           name, email, password, role,
@@ -115,6 +123,10 @@ export default function UsersPage() {
     setName(u.name || '');
     setEmail(u.email);
     setPassword('');
+    setRole(u.role);
+    setSelCompanyId(u.companyId || '');
+    setSelCircleId(u.circleId || '');
+    setSelSubcenterId(u.subcenterId || '');
     setShowForm(true);
   };
 
@@ -190,16 +202,26 @@ export default function UsersPage() {
                 </div>
               </div>
 
-              {!editingId && (
                 <div className="space-y-4">
-                  <div>
-                    <label className="aether-label">Role</label>
-                    <Select
-                      value={role}
-                      onChange={(v) => setRole(v as UserRole)}
-                      options={creatableRoles.map(r => ({ value: r, label: ROLE_LABELS[r] }))}
-                    />
-                  </div>
+                  {canEditRole ? (
+                    <div>
+                      <label className="aether-label">Role</label>
+                      <Select
+                        value={role}
+                        onChange={(v) => setRole(v as UserRole)}
+                        options={creatableRoles.map(r => ({ value: r, label: ROLE_LABELS[r] }))}
+                      />
+                    </div>
+                  ) : editingId === me?.id ? (
+                    <div>
+                      <label className="aether-label">Role</label>
+                      <div className="px-3 py-2 rounded-lg border border-edge bg-plate/40 text-text-dim text-xs font-data flex items-center justify-between">
+                        <span>{ROLE_LABELS[role]}</span>
+                        <span className="text-[10px] text-text-ghost">(Cannot modify own role)</span>
+                      </div>
+                    </div>
+                  ) : null}
+
                   {role !== 'CENTRAL_ADMIN' && me?.role === 'CENTRAL_ADMIN' && (
                     <div>
                       <label className="aether-label">Company</label>
@@ -208,6 +230,7 @@ export default function UsersPage() {
                         onChange={setSelCompanyId}
                         options={companies.map(c => ({ value: c.id, label: c.name }))}
                         placeholder="Select company"
+                        disabled={!!editingId}
                       />
                     </div>
                   )}
@@ -234,68 +257,67 @@ export default function UsersPage() {
                     </div>
                   )}
                 </div>
-              )}
-            </div>
+              </div>
 
-            <div className="mt-8 flex justify-end gap-3">
-              <button type="button" onClick={() => setShowForm(false)} className="aether-btn-ghost px-4 py-2">Cancel</button>
-              <button type="submit" disabled={saving} className="aether-btn px-10">
-                {saving ? 'Saving...' : editingId ? 'Update User' : 'Create User'}
-              </button>
-            </div>
-          </motion.form>
-        )}
-      </AnimatePresence>
+              <div className="mt-8 flex justify-end gap-3">
+                <button type="button" onClick={() => setShowForm(false)} className="aether-btn-ghost px-4 py-2">Cancel</button>
+                <button type="submit" disabled={saving} className="aether-btn px-10">
+                  {saving ? 'Saving...' : editingId ? 'Update User' : 'Create User'}
+                </button>
+              </div>
+            </motion.form>
+          )}
+        </AnimatePresence>
 
-      <motion.div variants={itemVariants} className="aether-card !p-0 overflow-hidden">
-        <table className="aether-table">
-          <thead>
-            <tr>
-              <th>User</th>
-              <th>Role</th>
-              <th>Location</th>
-              <th>State</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map(u => (
-              <tr key={u.id}>
-                <td>
-                  <div className="flex items-center gap-3">
-                    <div className="aether-avatar">{(u.name || u.email)[0].toUpperCase()}</div>
-                    <div>
-                      <div className="text-sm font-medium text-text-prime leading-tight">{u.name}</div>
-                      <div className="text-xs font-data text-text-dim truncate max-w-[150px]">{u.email}</div>
+        <motion.div variants={itemVariants} className="aether-card !p-0 overflow-hidden">
+          <table className="aether-table">
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Role</th>
+                <th>Location</th>
+                <th>State</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map(u => (
+                <tr key={u.id}>
+                  <td>
+                    <div className="flex items-center gap-3">
+                      <div className="aether-avatar">{(u.name || u.email)[0].toUpperCase()}</div>
+                      <div>
+                        <div className="text-sm font-medium text-text-prime leading-tight">{u.name}</div>
+                        <div className="text-xs font-data text-text-dim truncate max-w-[150px]">{u.email}</div>
+                      </div>
                     </div>
-                  </div>
-                </td>
-                <td>
-                  <span className={'aether-badge ' + ROLE_BADGES[u.role]}>
-                    {ROLE_LABELS[u.role]}
-                  </span>
-                </td>
-                <td className="text-text-dim text-xs font-data">
-                  {u.subcenter?.name || u.circle?.name || u.company?.name || 'Global'}
-                </td>
-                <td>
-                  <div className="flex items-center gap-2 text-xs font-data font-medium text-signal">
-                    <div className="aether-status aether-status-online" />
-                    ACTIVE
-                  </div>
-                </td>
-                <td>
-                  <div className="flex items-center gap-1">
-                    {(canAddUser ? (me?.role === 'CENTRAL_ADMIN' || ROLE_POWER[u.role] < myPower || u.id === me?.id) : u.id === me?.id) && (
-                      <>
-                        <button onClick={() => handleEdit(u)} className="aether-btn-icon !w-7 !h-7"><Icon name="edit" className="text-sm" /></button>
-                        {u.id !== me?.id && canAddUser && (
-                          <button onClick={() => handleDelete(u.id)} className="aether-btn-icon alert !w-7 !h-7"><Icon name="delete" className="text-sm" /></button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </td>
+                  </td>
+                  <td>
+                    <span className={'aether-badge ' + ROLE_BADGES[u.role]}>
+                      {ROLE_LABELS[u.role]}
+                    </span>
+                  </td>
+                  <td className="text-text-dim text-xs font-data">
+                    {u.subcenter?.name || u.circle?.name || u.company?.name || 'Global'}
+                  </td>
+                  <td>
+                    <div className="flex items-center gap-2 text-xs font-data font-medium text-signal">
+                      <div className="aether-status aether-status-online" />
+                      ACTIVE
+                    </div>
+                  </td>
+                  <td>
+                    <div className="flex items-center gap-1">
+                      {((me?.role === 'CENTRAL_ADMIN' || (me?.role === 'COMPANY_ADMIN' && (u.companyId === me?.companyId || !u.companyId)) || ROLE_POWER[u.role] < myPower || u.id === me?.id)) && (
+                        <>
+                          <button onClick={() => handleEdit(u)} className="aether-btn-icon !w-7 !h-7" title="Edit User"><Icon name="edit" className="text-sm" /></button>
+                          {u.id !== me?.id && (me?.role === 'CENTRAL_ADMIN' || ROLE_POWER[u.role] < myPower) && (
+                            <button onClick={() => handleDelete(u.id)} className="aether-btn-icon alert !w-7 !h-7" title="Delete User"><Icon name="delete" className="text-sm" /></button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </td>
               </tr>
             ))}
             {users.length === 0 && (

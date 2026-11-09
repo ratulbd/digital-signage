@@ -5,7 +5,7 @@ import { authMiddleware, deviceAuthMiddleware } from '../middleware/auth'
 import { AuthRequest, ROLES, TIERS } from '../types'
 import { redis, generatePairingCode } from '../services/redis'
 import { logAction } from '../services/audit'
-import { isS3Enabled, getPublicFileUrl, fileExistsInS3, resolvePublicUrl } from '../services/s3'
+import { isS3Enabled, getPublicFileUrl, resolveMediaUrl, fileExistsInS3, resolvePublicUrl } from '../services/s3'
 import path from 'path'
 import fs from 'fs'
 
@@ -432,14 +432,13 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
 
     const baseUrl = process.env.API_URL || 'http://localhost:3001'
 
-    const getDeviceUrl = (media: any) => {
+    const getDeviceUrl = async (media: any) => {
       if (!media?.url) return null
-      // Use TV-optimized version for videos if available
-      const isVideo = media.type === 'VIDEO'
-      const hasTv = isVideo && media.tvUrl
+      // Use TV-optimized version for videos or converted presentations (.pptx -> .mp4) if available
+      const hasTv = Boolean(media.tvUrl)
       const mediaUrl = hasTv ? media.tvUrl : media.url
       if (isS3Enabled) {
-        return getPublicFileUrl(mediaUrl.replace(/^\//, ''), req)
+        return resolveMediaUrl(mediaUrl.replace(/^\//, ''), req)
       }
       return `${resolvePublicUrl(baseUrl, req)}${mediaUrl}`
     }
@@ -456,9 +455,9 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
           startTime: schedule.startTime,
           endTime: schedule.endTime,
           isRecurring: schedule.isRecurring,
-          url: getDeviceUrl(schedule.media),
+          url: await getDeviceUrl(schedule.media),
           filename: schedule.media?.filename,
-          type: schedule.media?.type?.toLowerCase() || 'image',
+          type: schedule.media?.tvUrl ? 'video' : (schedule.media?.type?.toLowerCase() || 'image'),
           size: schedule.media?.size,
           contentName: schedule.media?.contentName || null,
           categoryName: schedule.media?.category?.name || null,

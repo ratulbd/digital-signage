@@ -8,6 +8,7 @@ import path from 'path'
 dotenv.config()
 
 import { prisma } from './services/prisma'
+import { authMiddleware, requireCompanyAdmin } from './middleware/auth'
 import { authRouter } from './routes/auth'
 import { userRouter } from './routes/users'
 import { deviceRouter } from './routes/devices'
@@ -21,7 +22,7 @@ import { auditRouter } from './routes/audit'
 import { healthRouter } from './routes/health'
 import { appUpdateRouter } from './routes/appUpdate'
 import { setupSocketHandlers } from './services/socket'
-import { isS3Enabled, setupS3Bucket } from './services/s3'
+import { isS3Enabled, setupS3Bucket, setupBucketCors } from './services/s3'
 import { register, activeDevicesGauge } from './services/metrics'
 import { metricsMiddleware } from './middleware/metrics'
 
@@ -34,6 +35,16 @@ const io = new Server(httpServer, {
   },
 })
 
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', req.headers.origin || '*')
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH')
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-token')
+  res.header('Access-Control-Allow-Credentials', 'true')
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200)
+  }
+  next()
+})
 app.use(cors())
 app.use(express.json())
 app.use(metricsMiddleware)
@@ -53,9 +64,16 @@ app.use('/api/companies', companyRouter)
 app.use('/api/audit-logs', auditRouter)
 app.use('/api/app', appUpdateRouter)
 app.use('/health', healthRouter)
-app.get('/metrics', async (req, res) => {
+app.use('/api/health', healthRouter)
+app.get('/metrics', authMiddleware, requireCompanyAdmin, async (req, res) => {
   res.set('Content-Type', register.contentType)
   res.end(await register.metrics())
+})
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  console.error('Unhandled Server Error:', err)
+  res.header('Access-Control-Allow-Origin', req.headers.origin || '*')
+  res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' })
 })
 
 setupSocketHandlers(io)
@@ -64,9 +82,10 @@ const PORT = process.env.PORT || 3001
 
 httpServer.listen(PORT, async () => {
   console.log(`Server running on http://localhost:${PORT}`)
-  // Setup S3 bucket (create + public read policy)
-  if (isS3Enabled) {
+  // Setup S3 bucket (create + public read policy + CORS for direct browser uploads)
+  if (isS3Enabled && !process.env.WORKER_HMAC_SECRET) {
     await setupS3Bucket()
+    await setupBucketCors()
   }
   // Reset all devices to offline on startup (stale state from previous session)
   try {

@@ -1,0 +1,54 @@
+# 05_Schema.md — Database / State & Data Model Schema
+
+## 1. Entity-Relationship Diagram (`backend/prisma/schema.prisma`)
+
+```mermaid
+erDiagram
+    Company ||--o{ Circle : contains
+    Company ||--o{ User : employs
+    Company ||--o{ Media : owns
+    Company ||--o{ ScheduleItem : scopes
+    Company ||--o{ MediaCategory : defines
+    Circle ||--o{ Subcenter : contains
+    Circle ||--o{ User : scopes
+    Circle ||--o{ Media : scopes
+    Circle ||--o{ ScheduleItem : scopes
+    Subcenter ||--o{ User : assigns
+    Subcenter ||--o{ Device : hosts
+    User ||--o{ Media : uploads
+    User ||--o{ ScheduleItem : creates
+    MediaCategory ||--o{ MediaContentType : categorizes
+    MediaCategory ||--o{ Media : classifies
+    MediaContentType ||--o{ Media : types
+    Media ||--o{ ScheduleItem : scheduled_in
+    Media ||--o{ PlaybackLog : logged_in
+    Device }o--o{ ScheduleItem : DeviceSchedules
+    Device ||--o{ PlaybackLog : reports
+    Device ||--o{ DeviceHeartbeat : emits
+```
+
+---
+
+## 2. Core Prisma Models Summary
+
+| Model | Primary Key | Key Fields & Relations |
+| :--- | :--- | :--- |
+| **`Company`** | `id` (UUID) | `name` (unique), `circles`, `users`, `media`, `schedules`, `mediaCategories`, `mediaContentTypes` |
+| **`Circle`** | `id` (UUID) | `name`, `companyId` (Cascade), `subcenters`, `users`, `media`, `schedules` |
+| **`Subcenter`** | `id` (UUID) | `name`, `circleId` (nullable, Cascade), `users`, `devices` |
+| **`User`** | `id` (UUID) | `email` (unique), `name`, `passwordHash`, `role` (`CENTRAL_ADMIN` \| `COMPANY_ADMIN` \| `CIRCLE_ADMIN` \| `SUBCENTER_ADMIN`), `companyId`, `circleId`, `subcenterId`, `emailVerified`, `verificationCode`, `mustChangePassword` |
+| **`Device`** | `id` (UUID) | `name`, `subcenterId` (Cascade), `lastHeartbeat`, `isOnline`, `socketId`, `pairedAt`, `scheduleItems` (M:N `DeviceSchedules`) |
+| **`Media`** | `id` (UUID) | `filename`, `url`, `tvFilename`, `tvUrl`, `type` (`IMAGE` \| `VIDEO` \| `TEXT`/`NARRATIVE`), `size`, `uploadedBy`, `isPublic`, `publishedBy`, `companyId`, `circleId`, `categoryId`, `contentTypeId`, `contentName`, `narrative`, `generatedImageUrl`, `generatedImages` (JSON string), `keyPoints` (JSON string) |
+| **`MediaCategory`** | `id` (UUID) | `name`, `companyId` (`@@unique([name, companyId])`), `types` |
+| **`MediaContentType`** | `id` (UUID) | `name`, `categoryId` (`@@unique([name, categoryId])`), `companyId` |
+| **`ScheduleItem`** | `id` (UUID) | `mediaId`, `tier` (`TIER_1` \| `TIER_2` \| `TIER_3`), `deviceIds` (M:N), `startDate`, `endDate`, `startTime` (`HH:mm`), `endTime` (`HH:mm`), `isRecurring`, `isActive`, `createdBy`, `companyId`, `circleId` |
+| **`PlaybackLog`** | `id` (UUID) | `deviceId`, `mediaId`, `tier`, `startedAt`, `endedAt`, `completed` |
+| **`DeviceHeartbeat`** | `id` (UUID) | `deviceId`, `timestamp`, `isOnline` |
+| **`AuditLog`** | `id` (UUID) | `userId`, `action`, `target`, `changes` (JSON/text), `ipAddress`, `timestamp` |
+
+---
+
+## 3. Client-Side Storage & Cache Keys
+- **Web CMS (`localStorage`):** `token` (User JWT), `user` (serialized User profile & hierarchy IDs).
+- **Web TV Player (`localStorage` & Cache API):** Device pairing token/ID, cached schedule snapshot, and Cache API bucket `digital-signage-cache-v1`.
+- **Android TV Native (`SharedPreferences`):** Server base URL, paired `deviceId`, `deviceToken`, and local media cache directory.

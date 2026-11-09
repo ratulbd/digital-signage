@@ -23,16 +23,15 @@ function ffmpegTranscode(inputPath: string, outputPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const args = [
       '-i', inputPath,
-      '-vf', `scale=${TV_PROFILE.scale}`,
-      '-c:v', TV_PROFILE.videoCodec,
-      '-profile:v', TV_PROFILE.profile,
-      '-level', TV_PROFILE.level,
-      '-preset', TV_PROFILE.preset,
-      '-crf', TV_PROFILE.crf,
-      '-maxrate', TV_PROFILE.maxrate,
-      '-bufsize', TV_PROFILE.bufsize,
-      '-c:a', TV_PROFILE.audioCodec,
-      '-b:a', TV_PROFILE.audioBitrate,
+      '-map', '0:v:0',
+      '-map', '0:a:0?',
+      '-vf', 'scale=-2:720',
+      '-c:v', 'libx264',
+      '-threads', '1',
+      '-preset', 'veryfast',
+      '-crf', '26',
+      '-c:a', 'aac',
+      '-b:a', '96k',
       '-movflags', '+faststart',
       '-y',
       outputPath,
@@ -78,14 +77,58 @@ async function downloadFromS3(s3Key: string, localPath: string): Promise<void> {
   fs.writeFileSync(localPath, Buffer.concat(chunks))
 }
 
+function pptxToMp4Transcode(inputPath: string, outputPath: string, tmpDir: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const loProc = spawn('libreoffice', ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, inputPath], { stdio: 'pipe' })
+    loProc.on('close', (loCode) => {
+      if (loCode !== 0) return reject(new Error(`LibreOffice exited with code ${loCode}`))
+      const pdfFile = fs.readdirSync(tmpDir).find(f => f.endsWith('.pdf'))
+      if (!pdfFile) return reject(new Error('PDF output not found after LibreOffice conversion'))
+      const pdfPath = path.join(tmpDir, pdfFile)
+      const slidePrefix = path.join(tmpDir, 'slide')
+      const ppmProc = spawn('pdftoppm', ['-png', '-r', '150', pdfPath, slidePrefix], { stdio: 'pipe' })
+      ppmProc.on('close', (ppmCode) => {
+        if (ppmCode !== 0) return reject(new Error(`pdftoppm exited with code ${ppmCode}`))
+        const pngs = fs.readdirSync(tmpDir).filter(f => f.startsWith('slide-') && f.endsWith('.png')).sort()
+        if (pngs.length === 0) return reject(new Error('No slide PNGs generated from PDF'))
+        pngs.forEach((f, idx) => {
+          fs.renameSync(path.join(tmpDir, f), path.join(tmpDir, `frame_${idx + 1}.png`))
+        })
+        const ffArgs = [
+          '-y',
+          '-framerate', '1/6',
+          '-i', path.join(tmpDir, 'frame_%d.png'),
+          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=25,format=yuv420p',
+          '-c:v', 'libx264',
+          '-profile:v', 'main',
+          '-level', '4.0',
+          '-crf', '22',
+          '-movflags', '+faststart',
+          outputPath,
+        ]
+        const ffProc = spawn('ffmpeg', ffArgs, { stdio: 'pipe' })
+        ffProc.on('close', (ffCode) => {
+          if (ffCode === 0) resolve()
+          else reject(new Error(`FFmpeg slideshow exited with code ${ffCode}`))
+        })
+        ffProc.on('error', reject)
+      })
+      ppmProc.on('error', reject)
+    })
+    loProc.on('error', reject)
+  })
+}
+
 export async function transcodeForTV(mediaId: string): Promise<void> {
   const media = await prisma.media.findUnique({ where: { id: mediaId } })
   if (!media) {
     console.warn('[Transcode] Media not found:', mediaId)
     return
   }
-  if (media.type !== 'VIDEO') {
-    console.log('[Transcode] Skip non-video:', media.filename)
+  const ext = path.extname(media.filename).toLowerCase()
+  const isPptx = ext === '.pptx' || ext === '.ppt'
+  if (media.type !== 'VIDEO' && !isPptx) {
+    console.log('[Transcode] Skip non-video/non-pptx:', media.filename)
     return
   }
   if (media.tvFilename) {
@@ -94,12 +137,13 @@ export async function transcodeForTV(mediaId: string): Promise<void> {
   }
 
   const originalKey = media.url.replace(/^\//, '')
-  const tvFilename = `tv-${media.filename}`
+  const baseFilename = isPptx ? media.filename.replace(/\.(pptx|ppt)$/i, '.mp4') : media.filename
+  const tvFilename = `tv-${baseFilename}`
   const tvS3Key = `uploads/${tvFilename}`
   const tvUrl = `/${tvS3Key}`
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-transcode-'))
-  const inputPath = path.join(tmpDir, 'input' + path.extname(media.filename))
+  const inputPath = path.join(tmpDir, 'input' + ext)
   const outputPath = path.join(tmpDir, tvFilename)
 
   try {
@@ -115,7 +159,11 @@ export async function transcodeForTV(mediaId: string): Promise<void> {
     }
 
     // Transcode
-    await ffmpegTranscode(inputPath, outputPath)
+    if (isPptx) {
+      await pptxToMp4Transcode(inputPath, outputPath, tmpDir)
+    } else {
+      await ffmpegTranscode(inputPath, outputPath)
+    }
 
     // Upload TV version
     if (isS3Enabled) {

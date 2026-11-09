@@ -6,6 +6,11 @@ import {
   HeadObjectCommand,
   CreateBucketCommand,
   PutBucketPolicyCommand,
+  PutBucketCorsCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { mediaUploadsTotal, mediaDownloadsTotal } from './metrics'
@@ -23,6 +28,15 @@ export const isS3Enabled = !!(endpoint && accessKeyId && secretAccessKey)
 export const s3Client = isS3Enabled
   ? new S3Client({
       endpoint: endpoint!,
+      region,
+      credentials: { accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! },
+      forcePathStyle,
+    })
+  : null
+
+export const presignS3Client = isS3Enabled
+  ? new S3Client({
+      endpoint: publicEndpoint!,
       region,
       credentials: { accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! },
       forcePathStyle,
@@ -98,16 +112,18 @@ function getRequestHost(req: any): string | null {
 
 export function getPublicFileUrl(key: string, req?: any): string {
   let base = publicEndpoint || endpoint || ''
-  // If base contains localhost and request comes from a remote client,
-  // replace localhost with the actual server hostname/IP so external
-  // devices (TVs) can reach MinIO/S3.
   if (base.includes('localhost') && req) {
     const actualHost = getRequestHost(req)
     if (actualHost && actualHost !== 'localhost' && actualHost !== '127.0.0.1') {
       base = base.replace(/localhost/, actualHost)
     }
   }
-  // MinIO with path-style: http://localhost:9000/bucket/key
+  const proto = req?.headers?.['x-client-proto'] || req?.headers?.['x-forwarded-proto']
+  if (proto === 'https' && base.startsWith('http://')) {
+    base = base.replace(/^http:\/\//, 'https://')
+  } else if (proto === 'http' && base.startsWith('https://')) {
+    base = base.replace(/^https:\/\//, 'http://')
+  }
   return `${base}/${S3_BUCKET_NAME}/${key}`
 }
 
@@ -120,11 +136,172 @@ export function resolvePublicUrl(url: string, req?: any): string {
   return url.replace(/localhost/, actualHost)
 }
 
-export async function getSignedFileUrl(key: string, expiresIn = 3600): Promise<string> {
+export async function getSignedFileUrl(key: string, expiresIn = 604800): Promise<string> {
   if (!s3Client) throw new Error('S3 is not configured')
   const command = new GetObjectCommand({ Bucket: S3_BUCKET_NAME, Key: key })
   mediaDownloadsTotal.inc()
   return getSignedUrl(s3Client, command, { expiresIn })
+}
+
+/**
+ * Returns an accessible URL for a media file stored in S3.
+ * If S3_PUBLIC_ENDPOINT is set (e.g. Storj Linksharing or public CDN), returns direct public URL.
+ * Otherwise, generates a 7-day presigned GET URL for private S3 storage (Storj gateway).
+ */
+export async function resolveMediaUrl(key: string, req?: any): Promise<string> {
+  if (!isS3Enabled) return key
+  if (process.env.S3_PUBLIC_ENDPOINT) {
+    return getPublicFileUrl(key, req)
+  }
+  return getSignedFileUrl(key, 604800)
+}
+
+/**
+ * Generate a pre-signed PUT URL so the browser can upload directly to S3/Tebi
+ * without routing through the Node.js/PHP proxy.
+ * expiresIn: seconds until the URL expires (default 30 minutes)
+ */
+export async function generatePresignedUploadUrl(
+  key: string,
+  contentType: string,
+  expiresIn = 1800
+): Promise<string> {
+  if (!presignS3Client) throw new Error('S3 is not configured')
+  const command = new PutObjectCommand({
+    Bucket: S3_BUCKET_NAME,
+    Key: key,
+    ContentType: contentType,
+  })
+  return getSignedUrl(presignS3Client, command, { expiresIn })
+}
+
+/**
+ * Initialize an S3 Multipart Upload
+ */
+export async function createMultipartUpload(
+  key: string,
+  contentType: string
+): Promise<string> {
+  if (!s3Client) throw new Error('S3 is not configured')
+  const res = await s3Client.send(
+    new CreateMultipartUploadCommand({
+      Bucket: S3_BUCKET_NAME,
+      Key: key,
+      ContentType: contentType,
+    })
+  )
+  if (!res.UploadId) throw new Error('Failed to create multipart upload')
+  return res.UploadId
+}
+
+/**
+ * Generate a presigned PUT URL for a specific part in a multipart upload
+ */
+export async function generatePresignedPartUrl(
+  key: string,
+  uploadId: string,
+  partNumber: number,
+  expiresIn = 7200
+): Promise<string> {
+  if (!presignS3Client) throw new Error('S3 is not configured')
+  const command = new UploadPartCommand({
+    Bucket: S3_BUCKET_NAME,
+    Key: key,
+    UploadId: uploadId,
+    PartNumber: partNumber,
+  })
+  return getSignedUrl(presignS3Client, command, { expiresIn })
+}
+
+/**
+ * Finalize and complete an S3 Multipart Upload
+ */
+export async function completeMultipartUpload(
+  key: string,
+  uploadId: string,
+  parts: Array<{ PartNumber: number; ETag: string }>
+): Promise<void> {
+  if (!s3Client) throw new Error('S3 is not configured')
+  // S3 requires parts sorted by PartNumber ascending and ETags properly quoted
+  const sortedParts = [...parts]
+    .sort((a, b) => a.PartNumber - b.PartNumber)
+    .map((p) => ({
+      PartNumber: p.PartNumber,
+      ETag: p.ETag.startsWith('"') && p.ETag.endsWith('"')
+        ? p.ETag
+        : `"${p.ETag.replace(/^"+|"+$/g, '')}"`,
+    }))
+  await s3Client.send(
+    new CompleteMultipartUploadCommand({
+      Bucket: S3_BUCKET_NAME,
+      Key: key,
+      UploadId: uploadId,
+      MultipartUpload: {
+        Parts: sortedParts,
+      },
+    })
+  )
+  mediaUploadsTotal.inc()
+}
+
+/**
+ * Abort a multipart upload and clean up all uploaded parts
+ */
+export async function abortMultipartUpload(
+  key: string,
+  uploadId: string
+): Promise<void> {
+  if (!s3Client) return
+  try {
+    await s3Client.send(
+      new AbortMultipartUploadCommand({
+        Bucket: S3_BUCKET_NAME,
+        Key: key,
+        UploadId: uploadId,
+      })
+    )
+  } catch (err: any) {
+    console.warn('[S3] Abort multipart upload warning:', err.message)
+  }
+}
+
+/**
+ * Return the public URL for an object on any S3-compatible provider.
+ * Virtual-hosted style: https://<endpoint>/<bucket>/<key>
+ */
+export function getS3PublicUrl(key: string): string {
+  const ep = process.env.S3_ENDPOINT || 'https://s3.amazonaws.com'
+  const bucket = S3_BUCKET_NAME
+  return `${ep}/${bucket}/${key}`
+}
+
+/**
+ * Configure CORS on the bucket to allow direct browser PUT uploads.
+ * Call once during server startup when S3 is enabled.
+ */
+export async function setupBucketCors(): Promise<void> {
+  if (!s3Client) return
+  try {
+    await s3Client.send(
+      new PutBucketCorsCommand({
+        Bucket: S3_BUCKET_NAME,
+        CORSConfiguration: {
+          CORSRules: [
+            {
+              AllowedOrigins: ['*'],
+              AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD'],
+              AllowedHeaders: ['*'],
+              ExposeHeaders: ['ETag'],
+              MaxAgeSeconds: 3600,
+            },
+          ],
+        },
+      })
+    )
+    console.log('[S3] CORS configured for direct browser uploads')
+  } catch (err: any) {
+    console.warn('[S3] CORS setup warning:', err.message)
+  }
 }
 
 export async function downloadFromS3(key: string): Promise<Buffer> {
