@@ -14,6 +14,7 @@ data class ScheduleItem(
     val endDate: String?,
     val startTime: String?,
     val endTime: String?,
+    val isRecurring: Boolean = false,
     val size: Long? = null
 )
 

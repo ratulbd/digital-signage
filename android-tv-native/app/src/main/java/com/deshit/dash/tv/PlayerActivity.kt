@@ -483,9 +483,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             MediaCacheManager.pruneUnused(this@PlayerActivity, emptySet())
             runOnUiThread {
                 schedule = emptyList()
-                stopAllPlayback()
-                updateWaitingDiagnostics()
                 showNoContent(MSG_NO_CONTENT_TITLE, MSG_NO_CONTENT_SUBTITLE)
+                updateWaitingDiagnostics()
             }
             return
         }
@@ -493,10 +492,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (isNowEmpty && wasEmpty) {
             // Still empty — update waiting diagnostics
             runOnUiThread {
-                updateWaitingDiagnostics()
                 if (infoContainer.visibility != View.VISIBLE) {
                     showNoContent(MSG_NO_CONTENT_TITLE, MSG_NO_CONTENT_SUBTITLE)
                 }
+                updateWaitingDiagnostics()
             }
             return
         }
@@ -537,6 +536,55 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun findUpcomingSchedule(): Pair<ScheduleItem, String>? {
+        val cal = ApiClient.getCalibratedCalendar()
+        val secondsNow = cal.get(java.util.Calendar.HOUR_OF_DAY) * 3600 +
+                         cal.get(java.util.Calendar.MINUTE) * 60 +
+                         cal.get(java.util.Calendar.SECOND)
+
+        val fmtDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = ApiClient.OPERATIONAL_TIMEZONE
+        }
+        val todayStr = fmtDate.format(cal.time)
+
+        // 1. Check for schedules scheduled for TODAY whose startTime is in the future
+        val todayUpcoming = rawScheduleItems.filter { item ->
+            val startStr = item.startDate?.take(10)
+            val endStr = item.endDate?.take(10)
+            val dateOk = item.isRecurring || (
+                (startStr == null || startStr <= todayStr) &&
+                (endStr == null || endStr >= todayStr)
+            )
+            if (!dateOk) return@filter false
+
+            val startSec = parseTimeToSeconds(item.startTime, defaultSecond = 0)
+            startSec != null && startSec > secondsNow
+        }.minByOrNull { parseTimeToSeconds(it.startTime) ?: Int.MAX_VALUE }
+
+        if (todayUpcoming != null) {
+            val window = "${formatTime12h(todayUpcoming.startTime)} to ${formatTime12h(todayUpcoming.endTime)}"
+            return Pair(todayUpcoming, "Upcoming Today ($window)")
+        }
+
+        // 2. Check for schedules on FUTURE DATES
+        val futureUpcoming = rawScheduleItems.filter { item ->
+            val startStr = item.startDate?.take(10)
+            !item.isRecurring && startStr != null && startStr > todayStr
+        }.minByOrNull { it.startDate ?: "" }
+
+        if (futureUpcoming != null) {
+            val startStr = futureUpcoming.startDate?.take(10) ?: ""
+            val window = "${formatTime12h(futureUpcoming.startTime)} to ${formatTime12h(futureUpcoming.endTime)}"
+            val formattedDate = try {
+                val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(startStr)
+                if (parsed != null) SimpleDateFormat("MMM dd, yyyy", Locale.US).format(parsed) else startStr
+            } catch (_: Exception) { startStr }
+            return Pair(futureUpcoming, "Upcoming on $formattedDate ($window)")
+        }
+
+        return null
+    }
+
     private fun updateWaitingDiagnostics() {
         if (schedule.isNotEmpty() || downloadProgressContainer.visibility == View.VISIBLE) return
         try {
@@ -546,15 +594,16 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             val currentTimeStr = timeFmt.format(cal.time)
 
-            val nextItem = rawScheduleItems.firstOrNull()
-            val subtitle = if (nextItem != null) {
-                val window = "${formatTime12h(nextItem.startTime)} to ${formatTime12h(nextItem.endTime)}"
-                val name = nextItem.contentName ?: nextItem.filename ?: "Content"
-                "Current Time: $currentTimeStr (BST)\nScheduled: $name ($window)"
+            val upcoming = findUpcomingSchedule()
+            if (upcoming != null) {
+                val (item, timeline) = upcoming
+                val name = item.contentName ?: item.filename ?: "Content"
+                infoTitle.text = "Upcoming Schedule"
+                infoSubtitle.text = "Current Time: $currentTimeStr (BST)\n$timeline:\n$name"
             } else {
-                "Current Time: $currentTimeStr (BST)\nCreate a schedule in the CMS dashboard to start playback"
+                infoTitle.text = MSG_NO_CONTENT_TITLE
+                infoSubtitle.text = "Current Time: $currentTimeStr (BST)\nNo upcoming schedules configured for today"
             }
-            infoSubtitle.text = subtitle
         } catch (_: Exception) {}
     }
 
@@ -590,16 +639,20 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             // Robust string comparison on "yyyy-MM-dd"
-            val dateOk = try {
-                val startStr = item.startDate?.let {
-                    if (it.length >= 10) it.substring(0, 10) else it
-                }
-                val endStr = item.endDate?.let {
-                    if (it.length >= 10) it.substring(0, 10) else it
-                }
-                (startStr == null || startStr <= todayStr) &&
-                (endStr == null || endStr >= todayStr)
-            } catch (_: Exception) { true }
+            val dateOk = if (item.isRecurring) {
+                true
+            } else {
+                try {
+                    val startStr = item.startDate?.let {
+                        if (it.length >= 10) it.substring(0, 10) else it
+                    }
+                    val endStr = item.endDate?.let {
+                        if (it.length >= 10) it.substring(0, 10) else it
+                    }
+                    (startStr == null || startStr <= todayStr) &&
+                    (endStr == null || endStr >= todayStr)
+                } catch (_: Exception) { true }
+            }
 
             val timeOk = try {
                 val startSec = parseTimeToSeconds(item.startTime, defaultSecond = 0)

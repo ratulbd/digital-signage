@@ -187,17 +187,20 @@ export default function DevicesPage() {
           <h2 className="aether-header-title">Devices</h2>
           <p className="aether-header-sub">{devices.length} device{devices.length !== 1 ? 's' : ''}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-3">
           <a
-            href="/tv/MPL-Dash-TV.apk"
+            href="https://tv.sbmoffice.net/MPL-Dash-TV.apk"
             target="_blank"
             rel="noopener noreferrer"
             download="MPL-Dash-TV.apk"
-            className="aether-btn-ghost !text-purple-400 !border-purple-500/30 hover:!bg-purple-500/10 flex items-center gap-2"
-            title="Download Android TV App (MPL-Dash-TV.apk)"
+            className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-white hover:bg-plate text-text-prime border border-edge shadow-xs transition-all hover:border-edge-bright group"
+            title="Download Android TV App (v1.6 Release)"
           >
-            <Icon name="android" className="text-sm text-purple-400" />
-            Download TV App (MPL-Dash-TV)
+            <div className="w-5 h-5 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center group-hover:scale-105 transition-transform">
+              <Icon name="android" className="text-sm" />
+            </div>
+            <span>Download TV App</span>
+            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-plate text-text-dim border border-edge font-data">v1.6</span>
           </a>
           <button onClick={() => setShowForm(!showForm)} className="aether-btn">
             <Icon name={showForm ? 'close' : 'add'} className="text-sm" />
@@ -407,12 +410,12 @@ export default function DevicesPage() {
             <p className="mb-1">
               <span className="text-text-prime font-bold">Player URL:</span>{' '}
               <a 
-                href={window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : `${window.location.origin}/tv/`} 
+                href={window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : 'https://tv.sbmoffice.net'} 
                 target="_blank" 
                 rel="noreferrer"
                 className="text-cyan font-data underline hover:text-cyan/80"
               >
-                {window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : `${window.location.origin}/tv/`}
+                {window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : 'https://tv.sbmoffice.net'}
               </a>
             </p>
           </div>
