@@ -17,6 +17,11 @@ Because the actual media assets resided exclusively in the LUKS2 encrypted volum
 3. **Database Isolation Preserved (B+A Protocol):**
    - PostgreSQL stays on Hostever `localhost:5432`.
    - The Linux VM holds zero database data, zero credentials, and zero access tokens.
+4. **Purged Leftover Web CMS Static Build on VM:**
+   - Deleted `/usr/share/nginx/html/*` and configured Nginx `location / { return 404; }` inside `sys-runtime-svc-web-1`.
+   - Visiting `http://202.74.241.50:8888/` now returns `404 Not Found`.
+   - Web CMS is strictly accessible at `https://dash.sbmoffice.net`.
+   - VM exclusively serves `/digital-signage-media/` (MinIO), `/tv/` (TV web player), and `/api/` (TV proxy).
 
 ## Tried and Ruled Out
 - **External Cloud Storage (Storj S3 Gateway):**
