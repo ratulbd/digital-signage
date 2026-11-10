@@ -415,8 +415,17 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
       orderBy: { createdAt: 'desc' },
     })
 
-    // Filter out schedules where media relation is missing
-    const validSchedules = schedules.filter((s) => Boolean(s.media))
+    // Filter out schedules where media relation is missing or non-recurring schedule has already expired in local timezone (BST)
+    const nowBst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }))
+    const todayStr = `${nowBst.getFullYear()}-${String(nowBst.getMonth() + 1).padStart(2, '0')}-${String(nowBst.getDate()).padStart(2, '0')}`
+
+    const validSchedules = schedules.filter((s) => {
+      if (!s.media) return false
+      if (s.isRecurring) return true
+      if (!s.endDate) return true
+      const endStr = new Date(s.endDate).toISOString().slice(0, 10)
+      return endStr >= todayStr
+    })
 
     const baseUrl = process.env.API_URL || 'http://localhost:3001'
 
