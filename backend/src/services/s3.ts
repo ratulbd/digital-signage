@@ -1,3 +1,5 @@
+import fs from 'fs'
+import path from 'path'
 import {
   S3Client,
   PutObjectCommand,
@@ -14,6 +16,8 @@ import {
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { mediaUploadsTotal, mediaDownloadsTotal } from './metrics'
+
+const TUNNEL_CACHE_FILE = path.join(process.cwd(), '.tunnel_url')
 
 const endpoint = process.env.S3_ENDPOINT || 'http://202.74.241.50:8888'
 const publicEndpoint = process.env.S3_PUBLIC_ENDPOINT || endpoint
@@ -112,9 +116,29 @@ function getRequestHost(req: any): string | null {
 
 let activeTunnelUrl: string | null = null
 
+// Initialize cached tunnel URL from disk on module load
+try {
+  if (fs.existsSync(TUNNEL_CACHE_FILE)) {
+    const saved = fs.readFileSync(TUNNEL_CACHE_FILE, 'utf8').trim()
+    if (saved.startsWith('https://')) {
+      activeTunnelUrl = saved.replace(/\/+$/, '')
+      console.log('[S3] Restored active HTTPS tunnel URL from persistent cache:', activeTunnelUrl)
+    }
+  }
+} catch (e) {
+  // Ignore filesystem cache read error
+}
+
 export function setTunnelUrl(url: string | null) {
   activeTunnelUrl = url ? url.replace(/\/+$/, '') : null
   console.log('[S3] Updated active HTTPS tunnel URL:', activeTunnelUrl)
+  if (activeTunnelUrl) {
+    try {
+      fs.writeFileSync(TUNNEL_CACHE_FILE, activeTunnelUrl, 'utf8')
+    } catch (e) {
+      // Ignore cache write error
+    }
+  }
 }
 
 export function getTunnelUrl(): string | null {
@@ -122,14 +146,30 @@ export function getTunnelUrl(): string | null {
 }
 
 export function getPublicFileUrl(key: string, req?: any): string {
-  const isHttpsClient = req?.headers?.['x-forwarded-proto'] === 'https' ||
+  const isDevice = Boolean(req?.device || req?.headers?.['x-device-token'])
+  const isHttpsClient = !isDevice && (
+    req?.headers?.['x-forwarded-proto'] === 'https' ||
     req?.headers?.['x-client-proto'] === 'https' ||
-    req?.headers?.['origin']?.includes('dash.sbmoffice.net') ||
-    req?.headers?.['referer']?.includes('dash.sbmoffice.net')
+    req?.headers?.origin?.includes('dash.sbmoffice.net') ||
+    req?.headers?.referer?.includes('dash.sbmoffice.net') ||
+    req?.headers?.host?.includes('sbmoffice.net') ||
+    (process.env.API_URL && process.env.API_URL.startsWith('https://'))
+  )
 
-  let base = (isHttpsClient && activeTunnelUrl)
-    ? activeTunnelUrl
-    : (process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888')
+  const cleanKey = key.replace(/^\/+/, '')
+
+  // For HTTPS Web CMS clients: strictly return trusted HTTPS URL
+  if (isHttpsClient) {
+    if (activeTunnelUrl) {
+      return `${activeTunnelUrl}/${S3_BUCKET_NAME}/${cleanKey}`
+    }
+    // Fail-safe streaming proxy via Hostever backend (100% trusted HTTPS, zero Hostever disk usage)
+    const apiBase = (process.env.API_URL || 'https://api.sbmoffice.net').replace(/\/+$/, '')
+    return `${apiBase}/api/media/stream/${cleanKey}`
+  }
+
+  // For Android TV devices or local LAN players: direct VM MinIO endpoint
+  let base = process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888'
 
   if (base.includes('localhost') && req) {
     const actualHost = getRequestHost(req)
@@ -137,7 +177,6 @@ export function getPublicFileUrl(key: string, req?: any): string {
       base = base.replace(/localhost/, actualHost)
     }
   }
-  const cleanKey = key.replace(/^\/+/, '')
   return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
 }
 

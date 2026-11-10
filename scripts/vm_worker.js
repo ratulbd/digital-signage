@@ -35,24 +35,22 @@ function checkAndSyncTunnel() {
     if (err || !stdout) return;
     const tunnelUrl = stdout.trim();
     if (tunnelUrl && tunnelUrl.startsWith('https://')) {
-      if (tunnelUrl !== lastReportedTunnel) {
-        try {
-          const res = await fetch(`${API_URL}/api/media/worker/tunnel-sync`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-worker-secret': WORKER_SECRET,
-            },
-            body: JSON.stringify({ tunnelUrl }),
-          });
-          const data = await res.json();
-          if (data.success) {
-            lastReportedTunnel = tunnelUrl;
-            console.log('[Worker] Synchronized active Cloudflare tunnel URL:', tunnelUrl);
-          }
-        } catch (e) {
-          // transient sync error
+      try {
+        const res = await fetch(`${API_URL}/api/media/worker/tunnel-sync`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-worker-secret': WORKER_SECRET,
+          },
+          body: JSON.stringify({ tunnelUrl }),
+        });
+        const data = await res.json();
+        if (data.success && tunnelUrl !== lastReportedTunnel) {
+          lastReportedTunnel = tunnelUrl;
+          console.log('[Worker] Synchronized active Cloudflare tunnel URL:', tunnelUrl);
         }
+      } catch (e) {
+        // transient sync error
       }
     }
   });

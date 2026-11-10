@@ -2,6 +2,9 @@ import { Router } from 'express'
 import multer from 'multer'
 import path from 'path'
 import fs from 'fs'
+import http from 'http'
+import https from 'https'
+import { getTunnelUrl } from '../services/s3'
 import { exec } from 'child_process'
 import * as googleTTS from 'google-tts-api'
 import mammoth from 'mammoth'
@@ -374,6 +377,56 @@ router.post('/worker/tunnel-sync', (req, res) => {
     return res.json({ success: true, activeTunnelUrl: tunnelUrl })
   }
   res.status(400).json({ error: 'Valid HTTPS tunnelUrl required' })
+})
+
+// ── Stream media from MinIO vault (zero disk storage, 100% HTTPS proxy) ───────
+router.get('/stream/*', (req, res) => {
+  const rawKey = (req.params as any)[0] || (req.params as any).key
+  if (!rawKey) return res.status(400).send('Key required')
+  const cleanKey = String(rawKey).replace(/^\/+/, '')
+
+  const tunnel = getTunnelUrl()
+  const targetUrl = tunnel
+    ? `${tunnel}/${S3_BUCKET_NAME}/${cleanKey}`
+    : `http://202.74.241.50:8888/${S3_BUCKET_NAME}/${cleanKey}`
+  
+  const headers: Record<string, string> = {}
+  if (req.headers.range) {
+    headers['range'] = req.headers.range as string
+  }
+
+  const client = targetUrl.startsWith('https://') ? https : http
+  const upstream = client.get(targetUrl, { headers }, (upstreamRes) => {
+    res.status(upstreamRes.statusCode || 200)
+
+    const copyHeaders = [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'last-modified',
+      'etag'
+    ]
+    for (const h of copyHeaders) {
+      if (upstreamRes.headers[h]) {
+        res.setHeader(h, upstreamRes.headers[h]!)
+      }
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400')
+    res.setHeader('Access-Control-Allow-Origin', '*')
+
+    upstreamRes.pipe(res)
+  })
+
+  upstream.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'Failed to stream media from vault: ' + err.message })
+    }
+  })
+
+  req.on('close', () => {
+    upstream.destroy()
+  })
 })
 
 // ── Confirm upload after browser PUT to Storj completes ─────────────────────────
