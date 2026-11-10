@@ -117,11 +117,12 @@ APP_NAME="Digital Signage"
 # Gemini AI (Smart Content Generation & Narrative Extraction)
 GEMINI_API_KEY="AIzaSyDrlnybbJBLGgoKWZFzKdtcK8y-wqlfNhI"
 
-# S3 / Object Storage (Storj — gateway.storjshare.io)
-S3_ENDPOINT="https://gateway.storjshare.io"
+# S3 / MinIO Object Storage (Strictly Linux VM LUKS Vault — 202.74.241.50:8888)
+S3_ENDPOINT="http://202.74.241.50:8888"
+S3_PUBLIC_ENDPOINT="http://202.74.241.50:8888"
 S3_REGION="us-east-1"
-S3_ACCESS_KEY_ID="jvlslducx4ruyjpbvay2bbsnsqua"
-S3_SECRET_ACCESS_KEY="j3g43mybdfgufinfa2bhyaotin5xbbvv4ljtgdeisxewgax635ivk"
+S3_ACCESS_KEY_ID="minioadmin"
+S3_SECRET_ACCESS_KEY="minioadmin"
 S3_BUCKET_NAME="digital-signage-media"
 S3_FORCE_PATH_STYLE="true"
 
@@ -140,14 +141,16 @@ export API_URL="https://api.sbmoffice.net"
 export PRISMA_CLIENT_ENGINE_TYPE="library"
 export MALLOC_ARENA_MAX=2
 export UV_THREADPOOL_SIZE=2
-export S3_ENDPOINT="https://gateway.storjshare.io"
+export S3_ENDPOINT="http://202.74.241.50:8888"
+export S3_PUBLIC_ENDPOINT="http://202.74.241.50:8888"
 export S3_REGION="us-east-1"
-export S3_ACCESS_KEY_ID="jvlslducx4ruyjpbvay2bbsnsqua"
-export S3_SECRET_ACCESS_KEY="j3g43mybdfgufinfa2bhyaotin5xbbvv4ljtgdeisxewgax635ivk"
+export S3_ACCESS_KEY_ID="minioadmin"
+export S3_SECRET_ACCESS_KEY="minioadmin"
 export S3_BUCKET_NAME="digital-signage-media"
 export S3_FORCE_PATH_STYLE="true"
 
-exec /home/sbmoffic/bin/node --max-old-space-size=256 dist/index.js >> /home/sbmoffic/backend/app.log 2>&1
+NODE_BIN=$(which node 2>/dev/null || echo "/usr/local/apps/nodejs20/bin/node")
+exec $NODE_BIN --max-old-space-size=256 dist/index.js >> /home/sbmoffic/backend/app.log 2>&1
 `;
       await client.uploadFrom(stream.Readable.from(Buffer.from(startSh)), 'start.sh');
       

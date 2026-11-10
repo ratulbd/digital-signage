@@ -15,15 +15,15 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { mediaUploadsTotal, mediaDownloadsTotal } from './metrics'
 
-const endpoint = process.env.S3_ENDPOINT
+const endpoint = process.env.S3_ENDPOINT || 'http://202.74.241.50:8888'
 const publicEndpoint = process.env.S3_PUBLIC_ENDPOINT || endpoint
 const region = process.env.S3_REGION || 'us-east-1'
-const accessKeyId = process.env.S3_ACCESS_KEY_ID
-const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY
+const accessKeyId = process.env.S3_ACCESS_KEY_ID || 'minioadmin'
+const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || 'minioadmin'
 export const S3_BUCKET_NAME = process.env.S3_BUCKET_NAME || 'digital-signage-media'
-const forcePathStyle = process.env.S3_FORCE_PATH_STYLE === 'true'
+const forcePathStyle = process.env.S3_FORCE_PATH_STYLE !== 'false'
 
-export const isS3Enabled = !!(endpoint && accessKeyId && secretAccessKey)
+export const isS3Enabled = true
 
 export const s3Client = isS3Enabled
   ? new S3Client({
@@ -111,7 +111,7 @@ function getRequestHost(req: any): string | null {
 }
 
 export function getPublicFileUrl(key: string, req?: any): string {
-  let base = publicEndpoint || endpoint || ''
+  let base = process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888'
   if (base.includes('localhost') && req) {
     const actualHost = getRequestHost(req)
     if (actualHost && actualHost !== 'localhost' && actualHost !== '127.0.0.1') {
@@ -119,12 +119,14 @@ export function getPublicFileUrl(key: string, req?: any): string {
     }
   }
   const proto = req?.headers?.['x-client-proto'] || req?.headers?.['x-forwarded-proto']
-  if (proto === 'https' && base.startsWith('http://')) {
+  // Only upgrade to https if base is a hostname that supports SSL (NOT an IP:port like 202.74.241.50:8888)
+  if (proto === 'https' && base.startsWith('http://') && !base.includes('202.74.241.50') && !base.includes(':8888')) {
     base = base.replace(/^http:\/\//, 'https://')
   } else if (proto === 'http' && base.startsWith('https://')) {
     base = base.replace(/^https:\/\//, 'http://')
   }
-  return `${base}/${S3_BUCKET_NAME}/${key}`
+  const cleanKey = key.replace(/^\/+/, '')
+  return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
 }
 
 export function resolvePublicUrl(url: string, req?: any): string {
@@ -137,23 +139,19 @@ export function resolvePublicUrl(url: string, req?: any): string {
 }
 
 export async function getSignedFileUrl(key: string, expiresIn = 604800): Promise<string> {
-  if (!s3Client) throw new Error('S3 is not configured')
+  if (!s3Client) return getPublicFileUrl(key)
   const command = new GetObjectCommand({ Bucket: S3_BUCKET_NAME, Key: key })
   mediaDownloadsTotal.inc()
   return getSignedUrl(s3Client, command, { expiresIn })
 }
 
 /**
- * Returns an accessible URL for a media file stored in S3.
- * If S3_PUBLIC_ENDPOINT is set (e.g. Storj Linksharing or public CDN), returns direct public URL.
- * Otherwise, generates a 7-day presigned GET URL for private S3 storage (Storj gateway).
+ * Returns an accessible URL for a media file stored in the Linux VM MinIO vault.
+ * Always resolves to the direct public MinIO URL on 202.74.241.50:8888.
  */
 export async function resolveMediaUrl(key: string, req?: any): Promise<string> {
-  if (!isS3Enabled) return key
-  if (process.env.S3_PUBLIC_ENDPOINT) {
-    return getPublicFileUrl(key, req)
-  }
-  return getSignedFileUrl(key, 604800)
+  const cleanKey = key.replace(/^\/+/, '')
+  return getPublicFileUrl(cleanKey, req)
 }
 
 /**

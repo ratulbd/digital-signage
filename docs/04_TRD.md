@@ -6,7 +6,7 @@
 | **Backend API** | Node.js + Express + TypeScript + Socket.io | [`backend/`](file:///d:/AI%20Project/Digital%20Dashboard/backend) | Port `3001` |
 | **ORM & Database** | Prisma ORM (`sqlite` local/cPanel or `postgresql` Docker) | [`backend/prisma/schema.prisma`](file:///d:/AI%20Project/Digital%20Dashboard/backend/prisma/schema.prisma) | SQLite / `:5432` |
 | **Pub/Sub & Cache** | Redis (`ioredis` + `@socket.io/redis-adapter`) | `backend/src/services/redis.ts` | Port `6379` (optional fallback) |
-| **Media Storage** | Local `uploads/` + S3/MinIO | `backend/src/services/s3.ts` | Multi-provider |
+| **Media Storage** | Strictly Linux VM LUKS Media Vault (`http://202.74.241.50:8888` MinIO) | `backend/src/services/s3.ts` | Zero Hostever Disk Consumption |
 | **Web CMS** | React 19 + Vite + Tailwind CSS + Lucide Icons | [`web-cms/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms) & [`web-cms-light/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms-light) | Port `3000` |
 | **Web TV Player** | Vanilla JS + Socket.io Client + Service Worker Cache API | [`android-tv/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv) | Port `3002` |
 | **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK |
@@ -17,7 +17,7 @@
 ## 2. Repository Module Responsibilities
 - **`backend/src/middleware/auth.ts`:** JWT verification (`authMiddleware`, `deviceAuthMiddleware`) and hierarchical role guards (`requireCentralAdmin`, `requireCompanyAdmin`, `requireCircleAdmin`, `requireAnyAdmin`).
 - **`backend/src/types/index.ts`:** Defines `rolePowerLevel` (`CENTRAL_ADMIN: 4`, `COMPANY_ADMIN: 3`, `CIRCLE_ADMIN: 2`, `SUBCENTER_ADMIN: 1`).
-- **`backend/src/services/s3.ts`:** Handles S3/MinIO presigned/multipart uploads with automatic URL resolution (`resolveMediaUrl`).
+- **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly to the Linux VM (`http://202.74.241.50:8888`) with direct URL resolution (`resolveMediaUrl` -> `http://202.74.241.50:8888/digital-signage-media/uploads/...`). External cloud gateways (such as Storj) are strictly forbidden to ensure zero data leakage and 100% LUKS encrypted storage. Hostever NVMe disk is preserved exclusively for PostgreSQL and application code (zero media storage).
 - **`backend/src/services/audit.ts`:** Central `logAction` helper invoked across 17+ route handlers to persist administrative mutations in `AuditLog`.
 - **`android-tv-native/.../PlayerActivity.kt`:** Native playback engine managing `playCurrent`, `connectSocket`, `loadSchedule`, `updateActiveSchedule`, `reportPlayback`, and OTA APK self-update (`checkForUpdate`).
 
