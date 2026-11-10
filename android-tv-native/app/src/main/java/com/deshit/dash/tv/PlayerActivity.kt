@@ -123,7 +123,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val TAG = "PlayerActivity"
     private val IMAGE_DURATION_MS = 10000L
-    private val CROSSFADE_DURATION_MS = 600L
+    private val CROSSFADE_DURATION_MS = 1000L
 
     // Browser-matched messages
     private val MSG_NO_CONTENT_TITLE = "Waiting for Content"
@@ -211,9 +211,25 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         deviceInfoPill.visibility = View.VISIBLE
     }
 
+    private val hidePillRunnable = Runnable {
+        if (schedule.isNotEmpty() || (isOverrideActive && overrideItem != null)) {
+            deviceInfoPill.animate()
+                .alpha(0f)
+                .setDuration(800L)
+                .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun showPillTemporarily(durationMs: Long = 5000L) {
+        handler.removeCallbacks(hidePillRunnable)
+        deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
+        handler.postDelayed(hidePillRunnable, durationMs)
+    }
+
     private fun setupUiInteractions() {
         tapOverlay.setOnClickListener {
-            deviceInfoPill.alpha = 1f
+            showPillTemporarily(5000L)
             if (schedule.isNotEmpty() || (isOverrideActive && overrideItem != null)) {
                 scheduleInfoPill.alpha = 1f
             }
@@ -225,29 +241,46 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun showExitOrResetDialog() {
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(R.layout.dialog_exit_player)
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+
+        val btnResume = dialog.findViewById<android.widget.Button>(R.id.btnResume)
+        val btnCloseApp = dialog.findViewById<android.widget.Button>(R.id.btnCloseApp)
+        val btnResetPairing = dialog.findViewById<android.widget.TextView>(R.id.btnResetPairing)
+
+        btnResume?.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        btnCloseApp?.setOnClickListener {
+            dialog.dismiss()
+            finishAffinity()
+        }
+
+        btnResetPairing?.setOnClickListener {
+            dialog.dismiss()
+            showConfirmResetDialog()
+        }
+
+        dialog.show()
+        btnResume?.requestFocus()
+    }
+
+    private fun showConfirmResetDialog() {
         android.app.AlertDialog.Builder(this)
-            .setTitle("Exit or Reset")
-            .setMessage("Do you want to exit the app or reset device pairing?\n\n• Exit: Closes the app while keeping pairing intact.\n• Reset: Clears pairing data to pair with a new code.\n• Cancel: Returns to playback.")
-            .setPositiveButton("Exit") { _, _ ->
-                // Exit app cleanly; pairing credentials remain saved
-                finishAffinity()
+            .setTitle("Reset Device Pairing?")
+            .setMessage("This display will disconnect from Desh-IT Dash. You will need a new 6-digit code from the Web CMS to reconnect.")
+            .setPositiveButton("Confirm Reset") { _, _ ->
+                getSharedPreferences("tv_prefs", MODE_PRIVATE).edit().clear().apply()
+                val intent = android.content.Intent(this, MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                }
+                startActivity(intent)
+                finish()
             }
-            .setNeutralButton("Reset") { _, _ ->
-                android.app.AlertDialog.Builder(this)
-                    .setTitle("Confirm Reset")
-                    .setMessage("Are you sure you want to clear pairing and return to setup?")
-                    .setPositiveButton("Reset") { _, _ ->
-                        getSharedPreferences("tv_prefs", MODE_PRIVATE).edit().clear().apply()
-                        val intent = android.content.Intent(this, MainActivity::class.java).apply {
-                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
-                        }
-                        startActivity(intent)
-                        finish()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Keep Paired", null)
             .show()
     }
 
@@ -277,6 +310,21 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             Player.STATE_BUFFERING -> loadingSpinner.visibility = View.VISIBLE
                             Player.STATE_ENDED -> playNext()
                         }
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        playerView.animate()
+                            .alpha(1f)
+                            .setDuration(CROSSFADE_DURATION_MS)
+                            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .start()
+                        imageView.animate()
+                            .alpha(0f)
+                            .setDuration(CROSSFADE_DURATION_MS)
+                            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .start()
+                        hideTextContainer()
+                        loadingSpinner.visibility = View.GONE
                     }
 
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -401,11 +449,11 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             updateActiveSchedule(active)
 
             // Limited Storage Management: Aggressively purge cache files not in this schedule
-            val scheduledMediaIds = items.map { it.mediaId }.toSet()
+            val scheduledMediaIds = active.map { it.mediaId }.toSet()
             MediaCacheManager.pruneUnused(this@PlayerActivity, scheduledMediaIds)
 
-            // Pre-cache all scheduled content in background for zero-buffering playback
-            preloadMedia(items)
+            // Pre-cache only active scheduled content in background for zero-buffering playback
+            preloadMedia(active)
         } catch (e: Exception) {
             Log.e(TAG, "Schedule load failed", e)
         }
@@ -432,6 +480,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (isNowEmpty && !wasEmpty) {
             // Schedule strictly ended at this second — halt immediately and transition smoothly
+            MediaCacheManager.pruneUnused(this@PlayerActivity, emptySet())
             runOnUiThread {
                 schedule = emptyList()
                 stopAllPlayback()
@@ -459,12 +508,32 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (active.isNotEmpty() && (playlistChanged || currentMediaExpired || currentMedia == null)) {
             Log.d(TAG, "Active schedule updated: ${active.size} items (playlistChanged=$playlistChanged, expired=$currentMediaExpired)")
             schedule = active
+            // Evict any media no longer in the active schedule
+            val activeIds = active.map { it.mediaId }.toSet()
+            MediaCacheManager.pruneUnused(this@PlayerActivity, activeIds)
             if (!isOverrideActive) {
                 runOnUiThread {
                     currentIndex = 0
                     playCurrent()
                 }
             }
+        }
+    }
+
+    private fun formatTime12h(timeStr: String?): String {
+        if (timeStr.isNullOrBlank()) return "—"
+        return try {
+            val parts = timeStr.trim().split(":")
+            val h = parts[0].toInt()
+            val m = if (parts.size > 1) parts[1].toInt() else 0
+            val ampm = if (h >= 12) "PM" else "AM"
+            val h12 = when (val mod = h % 12) {
+                0 -> 12
+                else -> mod
+            }
+            String.format(Locale.US, "%02d:%02d %s", h12, m, ampm)
+        } catch (_: Exception) {
+            timeStr
         }
     }
 
@@ -479,7 +548,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             val nextItem = rawScheduleItems.firstOrNull()
             val subtitle = if (nextItem != null) {
-                val window = "${nextItem.startTime ?: "—"} to ${nextItem.endTime ?: "—"}"
+                val window = "${formatTime12h(nextItem.startTime)} to ${formatTime12h(nextItem.endTime)}"
                 val name = nextItem.contentName ?: nextItem.filename ?: "Content"
                 "Current Time: $currentTimeStr (BST)\nScheduled: $name ($window)"
             } else {
@@ -552,7 +621,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "mp4", "webm", "ogg", "mov", "mkv" -> "video"
             "pdf" -> "pdf"
             "txt", "md", "json" -> "text"
-            "docx" -> "docx"
+            "docx", "doc", "pptx", "ppt" -> "docx"
             else -> "image"
         }
     }
@@ -586,6 +655,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         currentMedia = item
         val mediaType = getMediaType(item)
+        showPillTemporarily(5000L)
 
         // For video & image: verify local zero-buffering cache
         if (mediaType == "video" || mediaType == "image") {
@@ -598,49 +668,19 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 return
             }
 
-            // Not yet in cache:
-            Log.d(TAG, "Media not yet cached: ${item.contentName ?: item.filename}")
+            // Not yet in cache: Start streaming immediately with FastStart while caching in background!
+            Log.d(TAG, "Media not yet in cache: ${item.contentName ?: item.filename}. Starting immediate streaming playback while caching in background.")
 
-            // If no video is currently playing or we are on the waiting/idle screen:
-            val isIdle = player?.isPlaying != true || infoContainer.visibility == View.VISIBLE
-
-            if (isIdle) {
-                showDownloadProgress(item)
-                lifecycleScope.launch {
-                    val file = MediaCacheManager.downloadMedia(this@PlayerActivity, item) { bytesRead, totalBytes, pct ->
-                        runOnUiThread {
-                            if (currentMedia?.mediaId == item.mediaId) {
-                                updateDownloadProgress(bytesRead, totalBytes, pct)
-                            }
-                        }
-                    }
-                    if (file != null && currentMedia?.mediaId == item.mediaId) {
-                        runOnUiThread {
-                            hideDownloadProgress()
-                            hideNoContent()
-                            startCachedPlayback(item, file, mediaType)
-                        }
-                    } else if (file == null && currentMedia?.mediaId == item.mediaId) {
-                        // Fallback to streaming if network failed to cache
-                        runOnUiThread {
-                            hideDownloadProgress()
-                            hideNoContent()
-                            startStreamingPlayback(item, url, mediaType)
-                        }
-                    }
-                }
-                return
-            } else {
-                // Content currently playing: allow current video to finish while downloading new one in background
-                lifecycleScope.launch {
-                    MediaCacheManager.downloadMedia(this@PlayerActivity, item)
-                }
-                // Fallback to streaming if this item's turn started immediately
-                hideDownloadProgress()
-                hideNoContent()
-                startStreamingPlayback(item, url, mediaType)
-                return
+            // Start background caching job so future playback loops are 100% offline & zero-buffering
+            lifecycleScope.launch {
+                MediaCacheManager.downloadMedia(this@PlayerActivity, item)
             }
+
+            // Immediately start streaming playback with zero wait time!
+            hideDownloadProgress()
+            hideNoContent()
+            startStreamingPlayback(item, url, mediaType)
+            return
         }
 
         // Text / document playback
@@ -656,14 +696,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         reportPlayback(item.mediaId, "started")
 
         if (mediaType == "video") {
-            hideTextContainer()
-            loadingSpinner.visibility = View.GONE
-            imageView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
-            playerView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS).start()
             imageRunnable?.let { handler.removeCallbacks(it) }
-
             val fileUri = Uri.fromFile(file)
             Log.d(TAG, "Playing cached zero-buffering video: $fileUri")
+            playerView.alpha = 0f
             player?.setMediaItem(MediaItem.fromUri(fileUri))
             player?.prepare()
             player?.playWhenReady = true
@@ -671,7 +707,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             // Image
             hideTextContainer()
             loadingSpinner.visibility = View.GONE
-            playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
+            playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS)
+                .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
             player?.pause()
 
             Glide.with(this)
@@ -679,7 +716,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .fitCenter()
                 .into(imageView)
 
-            imageView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS).start()
+            imageView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS)
+                .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
 
             imageRunnable?.let { handler.removeCallbacks(it) }
             imageRunnable = Runnable { playNext() }
@@ -734,11 +772,9 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun playVideo(url: String) {
-        hideTextContainer()
-        loadingSpinner.visibility = View.VISIBLE
-        imageView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
-        playerView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS).start()
         imageRunnable?.let { handler.removeCallbacks(it) }
+        playerView.alpha = 0f
+        loadingSpinner.visibility = View.VISIBLE
 
         player?.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
         player?.prepare()
@@ -748,7 +784,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun playImage(url: String) {
         hideTextContainer()
         loadingSpinner.visibility = View.VISIBLE
-        playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
+        playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS)
+            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
         player?.pause()
 
         Glide.with(this)
@@ -757,7 +794,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .into(imageView)
 
         handler.postDelayed({ loadingSpinner.visibility = View.GONE }, 500)
-        imageView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS).start()
+        imageView.animate().alpha(1f).setDuration(CROSSFADE_DURATION_MS)
+            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
 
         imageRunnable?.let { handler.removeCallbacks(it) }
         imageRunnable = Runnable { playNext() }
@@ -978,6 +1016,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun showNoContent(title: String, subtitle: String) {
         stopAllPlayback()
+        handler.removeCallbacks(hidePillRunnable)
+        deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
         infoTitle.text = title
         infoSubtitle.text = subtitle
         infoContainer.visibility = View.VISIBLE
@@ -1055,6 +1095,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         heartbeatRunnable?.let { handler.removeCallbacks(it) }
         imageRunnable?.let { handler.removeCallbacks(it) }
         guardRunnable?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacks(hidePillRunnable)
         handler.removeCallbacks(clockRunnable)
         updateManager.stopPeriodicChecks()
         socketManager?.disconnect()

@@ -4,6 +4,7 @@ import { Select } from '../components/Select';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { Icon } from '../components/Icon';
+import { formatDate, formatTime12h, formatDateTime12h } from '../utils/format';
 import type { ReportData, Subcenter, Device } from '../types';
 
 const containerVariants = {
@@ -93,6 +94,27 @@ export default function AnalyticsPage() {
     api.get('/analytics/reports').then(res => setReport(res.data));
   };
 
+  const handleExportCsv = () => {
+    if (!report || !report.logs.length) return;
+    const headers = ['Date & Time', 'Device', 'Subcenter', 'Media Name', 'Duration (Hours)', 'Status'];
+    const rows = report.logs.map(log => [
+      `"${formatDateTime12h(log.date)}"`,
+      `"${(log.deviceName || '').replace(/"/g, '""')}"`,
+      `"${(log.subcenterName || '').replace(/"/g, '""')}"`,
+      `"${(log.mediaName || '').replace(/"/g, '""')}"`,
+      log.durationHrs.toFixed(2),
+      `"${log.status}"`,
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `playback-report-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const filteredDevices = selectedSubcenter
     ? devices.filter(d => d.subcenterId === selectedSubcenter)
     : devices;
@@ -127,7 +149,12 @@ export default function AnalyticsPage() {
             <span className="text-xs font-data text-text-dim uppercase tracking-wider block">Total Runtime</span>
             <span className="text-2xl font-semibold text-text-prime font-data">{report?.totalHours.toFixed(1)}<span className="text-sm text-text-dim ml-1">hrs</span></span>
           </div>
-          <button className="aether-btn">
+          <button
+            onClick={handleExportCsv}
+            disabled={!report?.logs?.length}
+            className="aether-btn disabled:opacity-50 disabled:pointer-events-none"
+            title={report?.logs?.length ? "Export report as CSV" : "No playback logs to export"}
+          >
             <Icon name="download" className="text-sm" />
             Export
           </button>
@@ -192,8 +219,8 @@ export default function AnalyticsPage() {
                       <div className="flex items-center gap-3">
                         <div className={'aether-status ' + (log.status === 'Completed' ? 'aether-status-online' : 'aether-status-offline')} />
                         <div className="flex flex-col">
-                          <span className="text-xs font-data font-medium whitespace-nowrap">{new Date(log.date).toLocaleDateString()}</span>
-                          <span className="text-xs font-data text-text-dim whitespace-nowrap">{new Date(log.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-xs font-data font-medium whitespace-nowrap">{formatDate(log.date)}</span>
+                          <span className="text-xs font-data text-text-dim whitespace-nowrap">{formatTime12h(new Date(log.date).toTimeString().slice(0, 5))}</span>
                         </div>
                       </div>
                     </td>
@@ -222,9 +249,14 @@ export default function AnalyticsPage() {
               ) : (
                 <tr>
                   <td colSpan={4}>
-                    <div className="aether-empty">
-                      <Icon name="analytics" className="text-3xl text-text-dim" />
-                      <span className="aether-empty-text">No playback data available</span>
+                    <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
+                      <div className="w-14 h-14 rounded-2xl bg-void border border-edge flex items-center justify-center text-cyan mb-3 shadow-xs">
+                        <Icon name="bar_chart" className="text-2xl" />
+                      </div>
+                      <h4 className="text-sm font-semibold text-text-prime mb-1">No Playback Activity Recorded</h4>
+                      <p className="text-xs text-text-dim max-w-sm">
+                        Playback metrics and broadcast durations are logged in real-time as connected displays run active schedules.
+                      </p>
                     </div>
                   </td>
                 </tr>

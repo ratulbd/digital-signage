@@ -1,7 +1,8 @@
-// Dynamic host to support local dev, LAN testing, and production hosting
+// Dynamic host to support local dev, LAN testing, single-port VM gateway, and production hosting
 const isProduction = window.location.hostname.includes('sbmoffice.net');
-const API_BASE = isProduction ? 'https://api.sbmoffice.net' : `http://${window.location.hostname}:3001`;
-const SOCKET_URL = isProduction ? 'https://api.sbmoffice.net' : `http://${window.location.hostname}:3001`;
+const isGateway = window.location.pathname.startsWith('/tv') || window.location.port === '8888' || window.location.port === '3000' || window.location.port === '';
+const API_BASE = isProduction ? 'https://api.sbmoffice.net' : (isGateway ? window.location.origin : `http://${window.location.hostname}:3001`);
+const SOCKET_URL = isProduction ? 'https://api.sbmoffice.net' : (isGateway ? window.location.origin : `http://${window.location.hostname}:3001`);
 const CACHE_NAME = 'digital-signage-cache-v1';
 const IMAGE_DURATION_MS = 10000;
 const HEARTBEAT_INTERVAL_MS = 60000;
@@ -1161,6 +1162,13 @@ class TVPlayer {
     this.showScheduleInfo(media);
     this.reportPlayback('started', media);
 
+    // Auto-hide device info pill after 5s during active playback
+    this.showDeviceInfo();
+    if (this.deviceInfoTimeout) clearTimeout(this.deviceInfoTimeout);
+    this.deviceInfoTimeout = setTimeout(() => {
+      this.hideDeviceInfo();
+    }, 5000);
+
     let playUrl = url;
 
     // Check if we've had too many consecutive errors
@@ -1491,6 +1499,8 @@ class TVPlayer {
   }
 
   showNoContent() {
+    if (this.deviceInfoTimeout) clearTimeout(this.deviceInfoTimeout);
+    this.showDeviceInfo();
     this.videoEl.style.display = 'none';
     this.imgEl.style.display = 'none';
     this.hideScheduleInfo();

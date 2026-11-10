@@ -208,7 +208,8 @@
             android:layout_width="1dp"
             android:layout_height="12dp"
             android:layout_marginHorizontal="10dp"
-            android:background="#40ffffff" />
+            android:background="#40ffffff"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/textAppVersion"
@@ -217,7 +218,8 @@
             android:fontFamily="sans-serif"
             android:text="v1.3"
             android:textColor="#80ffffff"
-            android:textSize="12sp" />
+            android:textSize="12sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Bottom-left schedule info pill (matches browser #schedule-info) -->

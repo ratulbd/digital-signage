@@ -5,6 +5,7 @@ import api from '../services/api';
 import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
 import { MediaPreviewModal } from '../components/MediaPreviewModal';
+import { formatBytes } from '../utils/format';
 import type { MediaItem, MediaCategory, MediaContentType } from '../types';
 import { ROLE_POWER } from '../types';
 
@@ -1055,14 +1056,19 @@ export default function MediaPage() {
                   />
                 </div>
 
-                {/* Title */}
-                <div className="space-y-1">
+                {/* Title & Details */}
+                <div className="space-y-1.5 w-full">
                   <h3 className="text-text-prime font-semibold text-lg">
-                    {deleteModal.forceMode ? 'Media in Use' : 'Delete Media'}
+                    {deleteModal.forceMode ? 'Media is Currently Scheduled' : 'Delete Media'}
                   </h3>
-                  <p className="text-sm text-text-dim">
-                    {deleteModal.item.contentName || deleteModal.item.filename}
-                  </p>
+                  <div className="bg-void border border-edge rounded-lg p-2.5 max-w-sm mx-auto">
+                    <p className="text-sm font-medium text-text-prime truncate" title={deleteModal.item.contentName || deleteModal.item.filename}>
+                      {deleteModal.item.contentName || deleteModal.item.filename}
+                    </p>
+                    <p className="text-xs font-data text-text-dim mt-0.5">
+                      {deleteModal.item.type} • {formatBytes(deleteModal.item.size)}
+                    </p>
+                  </div>
                 </div>
 
                 {/* Message */}
@@ -1072,13 +1078,13 @@ export default function MediaPage() {
                       <Icon name="info" className="text-alert mt-0.5 flex-shrink-0 text-base" />
                       <div className="space-y-1">
                         <p className="font-medium">{deleteModal.forceMessage}</p>
-                        <p className="text-alert/80">Force deleting will permanently remove this media from all schedules and cannot be undone.</p>
+                        <p className="text-alert/80">Force deleting will permanently remove this media from all active schedules and cannot be undone.</p>
                       </div>
                     </div>
                   ) : (
                     <div className="flex items-start gap-2">
                       <Icon name="info" className="text-amber mt-0.5 flex-shrink-0 text-base" />
-                      <p>This media will be permanently deleted. This action cannot be undone.</p>
+                      <p>This media will be permanently deleted from the vault. This action cannot be undone.</p>
                     </div>
                   )}
                 </div>
@@ -1088,14 +1094,14 @@ export default function MediaPage() {
                   <button
                     onClick={closeDeleteModal}
                     disabled={deleteModal.deleting}
-                    className="aether-btn-ghost flex-1"
+                    className="aether-btn-ghost flex-1 justify-center"
                   >
-                    Cancel
+                    Keep Media
                   </button>
                   <button
                     onClick={handleConfirmDelete}
                     disabled={deleteModal.deleting}
-                    className={`flex-1 ${deleteModal.forceMode ? 'aether-btn-alert' : 'aether-btn-amber'}`}
+                    className={`flex-1 justify-center ${deleteModal.forceMode ? 'aether-btn-alert' : 'aether-btn-amber'}`}
                   >
                     {deleteModal.deleting ? (
                       <span className="flex items-center justify-center gap-2">
@@ -1103,7 +1109,7 @@ export default function MediaPage() {
                         Deleting...
                       </span>
                     ) : deleteModal.forceMode ? (
-                      'Remove from Schedules & Delete'
+                      'Force Delete'
                     ) : (
                       'Delete Media'
                     )}

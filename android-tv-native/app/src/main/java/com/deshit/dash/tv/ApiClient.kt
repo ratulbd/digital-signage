@@ -16,8 +16,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object ApiClient {
-    const val DEFAULT_SERVER_URL = "https://api.sbmoffice.net"
-    private const val GITHUB_CONFIG_URL = "https://raw.githubusercontent.com/ratulbd/digital-signage/main/config/server.json"
+    const val DEFAULT_SERVER_URL = "http://202.74.241.50:8888"
+    private const val REMOTE_CONFIG_URL = "http://202.74.241.50:8888/tv/server.json"
 
     data class ServerConfig(
         val apiUrl: String?,
@@ -94,23 +94,23 @@ object ApiClient {
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
                 .readTimeout(2500, TimeUnit.MILLISECONDS)
                 .build()
-            val req = Request.Builder().url(GITHUB_CONFIG_URL).build()
+            val req = Request.Builder().url(REMOTE_CONFIG_URL).build()
             fastClient.newCall(req).execute().use { res ->
                 if (res.isSuccessful) {
                     val body = res.body?.string() ?: ""
                     val config = gson.fromJson(body, ServerConfig::class.java)
-                    if (!config.apiUrl.isNullOrBlank()) {
-                        Log.d("ApiClient", "Resolved dynamic server URL from GitHub config: ${config.apiUrl}")
+                    if (!config.apiUrl.isNullOrBlank() && !config.apiUrl.contains("sbmoffice.net")) {
+                        Log.d("ApiClient", "Resolved dynamic server URL from remote config: ${config.apiUrl}")
                         setBaseUrl(config.apiUrl)
                         return@withContext config.apiUrl
                     }
                 }
             }
         } catch (e: Exception) {
-            Log.w("ApiClient", "GitHub config lookup skipped or failed: ${e.message}")
+            Log.w("ApiClient", "Remote config lookup skipped or failed: ${e.message}")
         }
 
-        val fallback = if (!cachedUrl.isNullOrBlank()) cachedUrl else DEFAULT_SERVER_URL
+        val fallback = if (!cachedUrl.isNullOrBlank() && !cachedUrl.contains("sbmoffice.net")) cachedUrl else DEFAULT_SERVER_URL
         Log.d("ApiClient", "Using fallback server URL: $fallback")
         setBaseUrl(fallback)
         fallback
@@ -134,7 +134,7 @@ object ApiClient {
         }
 
         try {
-            val req = Request.Builder().url(GITHUB_CONFIG_URL).build()
+            val req = Request.Builder().url(REMOTE_CONFIG_URL).build()
             client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) {
                     val body = res.body?.string() ?: return@use null
@@ -212,7 +212,7 @@ object ApiClient {
             if (!body.startsWith("{")) {
                 return@use PairingResponse(
                     status = "error", 
-                    error = "Invalid response from server (${res.code}). Please ensure Server URL is https://api.sbmoffice.net"
+                    error = "Invalid response from server (${res.code}). Please ensure Server URL is http://202.74.241.50:8888"
                 )
             }
             try {

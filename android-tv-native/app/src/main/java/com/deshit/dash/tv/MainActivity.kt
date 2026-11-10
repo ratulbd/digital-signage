@@ -82,6 +82,9 @@ class MainActivity : AppCompatActivity() {
             } else false
         }
 
+        // Check for OTA app updates on pairing screen as well
+        UpdateManager(this).checkForUpdate(silent = true)
+
         // If already paired, auto-launch PlayerActivity without re-pairing
         if (!deviceId.isNullOrEmpty() && !token.isNullOrEmpty()) {
             progress.visibility = View.VISIBLE

@@ -33,7 +33,7 @@
 
   /* Typography */
   --font-ui:     'Space Grotesk', sans-serif;
-  --font-data:   'JetBrains Mono', monospace;
+  --font-data:   'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 
   /* Spacing */
   --space-xs:    4px;

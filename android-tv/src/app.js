@@ -1,7 +1,8 @@
-// Dynamic host to support local dev, LAN testing, and production hosting
+// Dynamic host to support local dev, LAN testing, single-port VM gateway, and production hosting
 const isProduction = window.location.hostname.includes('sbmoffice.net');
-const API_BASE = isProduction ? 'https://api.sbmoffice.net' : `http://${window.location.hostname}:3001`;
-const SOCKET_URL = isProduction ? 'https://api.sbmoffice.net' : `http://${window.location.hostname}:3001`;
+const isGateway = window.location.pathname.startsWith('/tv') || window.location.port === '8888' || window.location.port === '3000' || window.location.port === '';
+const API_BASE = isProduction ? 'https://api.sbmoffice.net' : (isGateway ? window.location.origin : `http://${window.location.hostname}:3001`);
+const SOCKET_URL = isProduction ? 'https://api.sbmoffice.net' : (isGateway ? window.location.origin : `http://${window.location.hostname}:3001`);
 const CACHE_NAME = 'digital-signage-cache-v1';
 const IMAGE_DURATION_MS = 10000;
 const HEARTBEAT_INTERVAL_MS = 60000;
@@ -72,6 +73,7 @@ class TVPlayer {
     this.regEl = document.getElementById('registration');
     
     this.initTTS();
+    this.unlockAudio();
 
     this.init();
   }
@@ -157,7 +159,9 @@ class TVPlayer {
 
   async renderTextAsBook(rawText, media) {
     if (!rawText) {
-      console.warn('No text to render for book');
+      console.warn('No text to render for book — removing from session');
+      this.schedule = this.schedule.filter(item => (item.mediaId || item.id) !== media.id);
+      this.playlist = this.playlist.filter(item => (item.mediaId || item.id) !== media.id);
       this.consecutiveErrors++;
       this.reportPlayback('ended', media, false);
       setTimeout(() => this.nextItem(), 1000);
@@ -422,6 +426,39 @@ class TVPlayer {
     this.regEl.style.display = 'none';
   }
 
+  handleDeviceNotFound() {
+    console.warn('Device not found on server — clearing credentials and showing pairing');
+    // Stop heartbeat
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+      this.heartbeatInterval = null;
+    }
+    // Disconnect socket
+    if (this.socket) {
+      this.socket.disconnect();
+      this.socket = null;
+    }
+    // Stop any playing media
+    this.stopCurrentMedia();
+    this.stopPlaybackGuard();
+    // Clear credentials
+    safeStorage.removeItem('deviceId');
+    safeStorage.removeItem('deviceToken');
+    safeStorage.removeItem('deviceName');
+    safeStorage.removeItem('subcenterName');
+    this.deviceId = null;
+    this.deviceToken = null;
+    this.deviceName = null;
+    this.subcenterName = null;
+    this.schedule = [];
+    this.playlist = [];
+    this.currentIndex = 0;
+    // Hide device info
+    this.hideDeviceInfo();
+    // Show pairing screen
+    this.showPairing();
+  }
+
   showDeviceInfo() {
     const el = document.getElementById('device-info');
     const subcenterEl = document.getElementById('device-info-subcenter');
@@ -549,6 +586,11 @@ class TVPlayer {
           'Cache-Control': 'no-cache',
         },
       });
+      if (res.status === 404) {
+        console.warn('Device info returned 404 — device no longer exists');
+        this.handleDeviceNotFound();
+        return false;
+      }
       if (res.ok) {
         const data = await res.json();
         this.subcenterName = data.subcenterName || null;
@@ -556,12 +598,14 @@ class TVPlayer {
           safeStorage.setItem('subcenterName', this.subcenterName);
         }
         this.showDeviceInfo();
+        return true;
       }
     } catch (e) {
       console.warn('Failed to fetch device info', e);
       // Fallback: try to show from cached storage
       this.showDeviceInfo();
     }
+    return false;
   }
 
   async initCache() {
@@ -604,18 +648,34 @@ class TVPlayer {
     document.addEventListener('touchstart', requestFs);
   }
 
+  // Try to unlock audio context using getUserMedia (TV kiosk mode workaround)
+  async unlockAudio() {
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(t => t.stop());
+        console.log('Audio context unlocked via getUserMedia');
+      }
+    } catch (e) {
+      // getUserMedia not available or denied — fallback to interaction-based unlock
+    }
+    // Also try to resume Web Audio if available
+    if (window.AudioContext || window.webkitAudioContext) {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch {}
+      }
+    }
+  }
+
   // Try to unmute video after user interaction
   async tryUnmute() {
     if (!this.videoEl.muted) return;
     try {
       this.videoEl.muted = false;
-      // If we have user interaction permission, this will work
       await this.videoEl.play();
-      this.hideMuteIndicator();
     } catch (e) {
-      // Autoplay policy prevents unmuting, keep muted
       this.videoEl.muted = true;
-      this.showMuteIndicator();
     }
   }
 
@@ -635,8 +695,6 @@ class TVPlayer {
       if (this.videoEl && this.videoEl.muted) {
         await this.tryUnmute();
       }
-      
-      // Unlock TTS Engine by playing a silent utterance
       if (window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
         try {
           const unlockUtterance = new SpeechSynthesisUtterance('');
@@ -646,9 +704,6 @@ class TVPlayer {
           console.warn('SpeechSynthesis unlock failed:', e);
         }
       }
-      
-      this.hideMuteIndicator();
-      // Remove listeners after first interaction
       document.removeEventListener('click', enableAudio);
       document.removeEventListener('keydown', enableAudio);
       document.removeEventListener('touchstart', enableAudio);
@@ -703,6 +758,11 @@ class TVPlayer {
     });
     this.socket.on('PLAY_OVERRIDE', (data) => {
       console.log('PLAY_OVERRIDE', data);
+      const currentId = this.currentMedia ? (this.currentMedia.mediaId || this.currentMedia.id) : undefined;
+      if (currentId && data.mediaId === currentId && this.isOverrideActive) {
+        console.log('PLAY_OVERRIDE: same media already playing, ignoring');
+        return;
+      }
       this.overrideMedia = { ...data, type: this.inferMediaType(data.url), url: this.rewriteLocalhostUrl(data.url) };
       this.isOverrideActive = true;
       this.restartPlayback();
@@ -738,6 +798,41 @@ class TVPlayer {
     return 'image';
   }
 
+  preloadNextItem() {
+    if (!this.playlist || this.playlist.length < 2) return;
+    const nextIndex = (this.currentIndex + 1) % this.playlist.length;
+    const next = this.playlist[nextIndex];
+    if (next && next.url && !String(next.url).includes('undefined')) {
+      // Don't preload videos into Cache API — TVs have limited memory
+      // and streaming from network is more efficient than blob-in-memory
+      const type = this.inferMediaType(next.url);
+      if (type !== 'video') {
+        this.cacheUrl(next.url);
+      }
+    }
+  }
+
+  startPlaybackGuard() {
+    if (this.playbackGuardInterval) clearInterval(this.playbackGuardInterval);
+    this.playbackGuardInterval = setInterval(() => {
+      if (!this.currentMedia || this.isOverrideActive) return;
+      const active = this.getActivePlaylist();
+      const currentId = this.currentMedia.mediaId || this.currentMedia.id;
+      const stillValid = active.some(item => (item.mediaId || item.id) === currentId);
+      if (!stillValid) {
+        console.log('Playback guard: current media no longer in active window, switching');
+        this.nextItem();
+      }
+    }, 15000);
+  }
+
+  stopPlaybackGuard() {
+    if (this.playbackGuardInterval) {
+      clearInterval(this.playbackGuardInterval);
+      this.playbackGuardInterval = null;
+    }
+  }
+
   async fetchSchedule() {
     try {
       const res = await fetch(`${API_BASE}/api/devices/${this.deviceId}/schedule`, {
@@ -747,6 +842,11 @@ class TVPlayer {
           'Cache-Control': 'no-cache'
         }
       });
+      if (res.status === 401 || res.status === 404) {
+        console.warn('Device schedule returned', res.status, '— device not found or unauthorized');
+        this.handleDeviceNotFound();
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         this.schedule = (Array.isArray(data) ? data : (data.items || [])).map(item => ({
@@ -793,7 +893,7 @@ class TVPlayer {
 
   async sendHeartbeat() {
     try {
-      await fetch(`${API_BASE}/api/devices/${this.deviceId}/heartbeat`, {
+      const res = await fetch(`${API_BASE}/api/devices/${this.deviceId}/heartbeat`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${this.deviceToken}`,
@@ -801,6 +901,10 @@ class TVPlayer {
         },
         body: JSON.stringify({ timestamp: new Date().toISOString(), online: !this.offlineMode })
       });
+      if (res.status === 404) {
+        console.warn('Heartbeat returned 404 — device no longer exists');
+        this.handleDeviceNotFound();
+      }
     } catch (e) {
       console.warn('Heartbeat failed');
     }
@@ -923,6 +1027,7 @@ class TVPlayer {
   restartPlayback() {
     this.currentIndex = 0;
     this.stopCurrentMedia();
+    this.stopPlaybackGuard();
     this.startPlayback();
   }
 
@@ -947,28 +1052,34 @@ class TVPlayer {
     if (infoEl) infoEl.classList.remove('visible');
   }
 
-  stopCurrentMedia() {
+  stopCurrentMedia(fullReset = true) {
     if (this.imageTimer) {
       clearTimeout(this.imageTimer);
       this.imageTimer = null;
     }
     this.stopSpeech();
     this.hideScheduleInfo();
-    this.videoEl.pause();
-    this.videoEl.removeAttribute('src');
-    this.videoEl.load();
-    this.videoEl.currentTime = 0;
-    this.videoEl.playbackRate = 1;
-    if (this.videoStallTimer) {
-      clearTimeout(this.videoStallTimer);
-      this.videoStallTimer = null;
+
+    if (fullReset) {
+      this.videoEl.pause();
+      this.videoEl.removeAttribute('src');
+      this.videoEl.load();
+      this.videoEl.style.display = 'none';
+      this.videoEl.currentTime = 0;
+      this.videoEl.playbackRate = 1;
+      if (this.videoStallTimer) {
+        clearTimeout(this.videoStallTimer);
+        this.videoStallTimer = null;
+      }
+      this.imgEl.style.display = 'none';
+      this.pdfEl.style.display = 'none';
+      this.textContainerEl.style.display = 'none';
+      this.imgEl.src = '';
+    } else {
+      // Soft stop: just pause video but keep element visible for same-type transition
+      this.videoEl.pause();
     }
-    
-    this.videoEl.style.display = 'none';
-    this.imgEl.style.display = 'none';
-    this.pdfEl.style.display = 'none';
-    this.textContainerEl.style.display = 'none';
-    
+
     // Reset monolith layout
     if (this.ghostPrevEl) this.ghostPrevEl.innerText = '';
     if (this.activeSentenceEl) {
@@ -977,9 +1088,7 @@ class TVPlayer {
     }
     if (this.ghostNextEl) this.ghostNextEl.innerText = '';
     this.readingProgressEl.style.width = '0%';
-    
-    this.imgEl.src = '';
-    
+
     if (this.currentMedia && this.mediaStartTime) {
       const isVideo = this.currentMedia.type === 'video';
       this.reportPlayback('ended', this.currentMedia, !isVideo);
@@ -1003,6 +1112,7 @@ class TVPlayer {
     if (this.playlist.length === 0) {
       console.log('No active content — retrying in 10s');
       this.showNoContent();
+      this.stopPlaybackGuard();
       if (!this.isPlaying) {
         this.isPlaying = true;
       }
@@ -1038,11 +1148,26 @@ class TVPlayer {
 
     media.type = this.inferMediaType(url);
 
-    this.stopCurrentMedia();
+    // Smart transition: same type = soft stop (no black flash between videos/images)
+    const prevMedia = this.currentMedia;
+    const isSameType = prevMedia && prevMedia.type === media.type;
+    if (isSameType) {
+      this.stopCurrentMedia(false); // soft stop
+    } else {
+      this.stopCurrentMedia(true);  // full reset
+    }
+
     this.currentMedia = media;
     this.mediaStartTime = Date.now();
     this.showScheduleInfo(media);
     this.reportPlayback('started', media);
+
+    // Auto-hide device info pill after 5s during active playback
+    this.showDeviceInfo();
+    if (this.deviceInfoTimeout) clearTimeout(this.deviceInfoTimeout);
+    this.deviceInfoTimeout = setTimeout(() => {
+      this.hideDeviceInfo();
+    }, 5000);
 
     let playUrl = url;
 
@@ -1055,6 +1180,8 @@ class TVPlayer {
       return;
     }
 
+    // For videos, stream directly from network URL.
+    // Loading entire video into a memory blob overwhelms TV browsers.
     const isVideo = media.type === 'video';
     if (!isVideo) {
       const cachedResponse = await this.getCachedResponse(url);
@@ -1073,20 +1200,27 @@ class TVPlayer {
 
     if (isVideo) {
       this.videoEl.style.display = 'block';
+
+      // Reset video state for clean playback between videos
       this.videoEl.pause();
       this.videoEl.currentTime = 0;
       this.videoEl.playbackRate = 1;
       this.videoEl.defaultPlaybackRate = 1;
+
+      // Clear any stale stall timer
       if (this.videoStallTimer) {
         clearTimeout(this.videoStallTimer);
         this.videoStallTimer = null;
       }
+
+      // Setup event handlers BEFORE setting src
       this.videoEl.onended = () => {
         this.consecutiveErrors = 0;
         if (this.videoStallTimer) { clearTimeout(this.videoStallTimer); this.videoStallTimer = null; }
         this.reportPlayback('ended', media, true);
         this.nextItem();
       };
+
       this.videoEl.onerror = () => {
         console.error('Video playback error:', url);
         if (this.videoStallTimer) { clearTimeout(this.videoStallTimer); this.videoStallTimer = null; }
@@ -1094,6 +1228,8 @@ class TVPlayer {
         this.reportPlayback('ended', media, false);
         setTimeout(() => this.nextItem(), 1000);
       };
+
+      // TV stall recovery: if video stops buffering, skip after timeout
       this.videoEl.onwaiting = () => {
         console.log('Video buffering...');
         if (this.videoStallTimer) clearTimeout(this.videoStallTimer);
@@ -1104,10 +1240,12 @@ class TVPlayer {
           this.nextItem();
         }, 15000);
       };
+
       this.videoEl.onplaying = () => {
         if (this.videoStallTimer) { clearTimeout(this.videoStallTimer); this.videoStallTimer = null; }
         console.log('Video playing');
       };
+
       this.videoEl.onstalled = () => {
         console.warn('Video network stalled');
         if (this.videoStallTimer) clearTimeout(this.videoStallTimer);
@@ -1118,30 +1256,40 @@ class TVPlayer {
           this.nextItem();
         }, 15000);
       };
+
       this.videoEl.src = playUrl;
       this.videoEl.load();
+
+      // Wait for enough data before playing — critical for smooth TV playback
       let canPlayFired = false;
       const tryPlay = async () => {
         if (canPlayFired) return;
         canPlayFired = true;
         this.videoEl.oncanplaythrough = null;
         try {
-          this.videoEl.muted = true;
-          this.showMuteIndicator();
+          this.videoEl.muted = false;
           await this.videoEl.play();
           this.consecutiveErrors = 0;
-          this.tryUnmute();
         } catch (e) {
-          console.error('Video play failed:', e);
-          this.consecutiveErrors++;
-          this.reportPlayback('ended', media, false);
-          setTimeout(() => this.nextItem(), 1000);
+          try {
+            this.videoEl.muted = true;
+            await this.videoEl.play();
+            this.consecutiveErrors = 0;
+            this.tryUnmute();
+          } catch (muteErr) {
+            console.error('Video play failed:', muteErr);
+            this.consecutiveErrors++;
+            this.reportPlayback('ended', media, false);
+            setTimeout(() => this.nextItem(), 1000);
+          }
         }
       };
+
       if (this.videoEl.readyState >= 4) {
         tryPlay();
       } else {
         this.videoEl.oncanplaythrough = tryPlay;
+        // Fallback: if canplaythrough never fires, try after 3s
         setTimeout(() => {
           if (!canPlayFired) {
             this.videoEl.oncanplaythrough = null;
@@ -1173,6 +1321,10 @@ class TVPlayer {
         this.nextItem();
       }, IMAGE_DURATION_MS);
     }
+
+    // Preload next item and ensure playback guard is running
+    this.preloadNextItem();
+    this.startPlaybackGuard();
   }
 
   async playPdf(url, media) {
@@ -1204,6 +1356,14 @@ class TVPlayer {
       }
 
       const data = await res.json();
+      if (!data.text) {
+        console.warn(`Narrative empty for media ${media.id} — removing from session.`);
+        this.schedule = this.schedule.filter(item => (item.mediaId || item.id) !== media.id);
+        this.playlist = this.playlist.filter(item => (item.mediaId || item.id) !== media.id);
+        this.reportPlayback('ended', media, false);
+        setTimeout(() => this.nextItem(), 2000);
+        return;
+      }
       if (this.currentMedia === media) {
         this.renderTextAsBook(data.text, media);
       }
@@ -1244,6 +1404,14 @@ class TVPlayer {
       }
 
       const data = await res.json();
+      if (!data.text) {
+        console.warn(`Narrative empty for media ${media.id} — removing from session.`);
+        this.schedule = this.schedule.filter(item => (item.mediaId || item.id) !== media.id);
+        this.playlist = this.playlist.filter(item => (item.mediaId || item.id) !== media.id);
+        this.reportPlayback('ended', media, false);
+        setTimeout(() => this.nextItem(), 2000);
+        return;
+      }
       if (this.currentMedia === media) {
         this.renderTextAsBook(data.text, media);
       }
@@ -1284,6 +1452,14 @@ class TVPlayer {
       }
 
       const data = await res.json();
+      if (!data.text) {
+        console.warn(`Narrative empty for media ${media.id} — removing from session.`);
+        this.schedule = this.schedule.filter(item => (item.mediaId || item.id) !== media.id);
+        this.playlist = this.playlist.filter(item => (item.mediaId || item.id) !== media.id);
+        this.reportPlayback('ended', media, false);
+        setTimeout(() => this.nextItem(), 2000);
+        return;
+      }
       if (this.currentMedia === media) {
         this.renderTextAsBook(data.text, media);
       }
@@ -1323,6 +1499,8 @@ class TVPlayer {
   }
 
   showNoContent() {
+    if (this.deviceInfoTimeout) clearTimeout(this.deviceInfoTimeout);
+    this.showDeviceInfo();
     this.videoEl.style.display = 'none';
     this.imgEl.style.display = 'none';
     this.hideScheduleInfo();
@@ -1341,6 +1519,7 @@ class TVPlayer {
 
   async cacheUrl(url) {
     if (!this.cache) return;
+    // Skip caching videos — they are too large for TV browser Cache API
     if (this.inferMediaType(url) === 'video') return;
     try {
       const res = await fetch(url, { mode: 'cors' });

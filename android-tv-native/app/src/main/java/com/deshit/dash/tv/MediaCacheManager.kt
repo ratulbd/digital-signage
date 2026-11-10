@@ -16,11 +16,12 @@ import java.util.concurrent.TimeUnit
 object MediaCacheManager {
     private const val TAG = "MediaCacheManager"
     private const val CACHE_DIR_NAME = "media_cache"
-    private const val BUFFER_SIZE = 64 * 1024 // 64 KB chunks
+    private const val BUFFER_SIZE = 256 * 1024 // 256 KB chunks for high throughput over high-latency links
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     // Track active downloads by mediaId to avoid duplicate requests
