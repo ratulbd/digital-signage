@@ -71,9 +71,9 @@ export default function UsersPage() {
       } else {
         await api.post('/users', {
           name, email, password, role,
-          companyId: selCompanyId || me?.companyId || null,
-          circleId: selCircleId || me?.circleId || null,
-          subcenterId: selSubcenterId || null,
+          companyId: (role !== 'CENTRAL_ADMIN') ? (selCompanyId || me?.companyId || null) : null,
+          circleId: (role === 'CIRCLE_ADMIN' || role === 'SUBCENTER_ADMIN') ? (selCircleId || null) : null,
+          subcenterId: role === 'SUBCENTER_ADMIN' ? (selSubcenterId || null) : null,
         });
       }
       resetForm();
@@ -246,7 +246,13 @@ export default function UsersPage() {
                   </span>
                 </td>
                 <td className="text-text-dim text-[10px] font-data">
-                  {u.subcenter?.name || u.circle?.name || u.company?.name || 'Global'}
+                  {u.role === 'CENTRAL_ADMIN'
+                    ? 'Global'
+                    : u.role === 'COMPANY_ADMIN'
+                    ? (u.company?.name || 'Company')
+                    : u.role === 'CIRCLE_ADMIN'
+                    ? (u.circle?.name || u.company?.name || 'Circle')
+                    : (u.subcenter?.name || u.circle?.name || u.company?.name || 'Subcenter')}
                 </td>
                 <td>
                   <div className="flex items-center gap-2 text-[10px] font-data font-medium text-signal">

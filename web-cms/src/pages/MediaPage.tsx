@@ -648,8 +648,8 @@ export default function MediaPage() {
                 ) : item.type === 'VIDEO' ? (
                   <div className="w-full h-full relative bg-slate-950 flex items-center justify-center">
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-900/60 to-transparent pointer-events-none" />
-                    <div className="relative z-10 w-12 h-12 rounded-full bg-plate/90 border border-edge/80 backdrop-blur-md flex items-center justify-center text-text-prime shadow-xl group-hover:scale-110 group-hover:bg-cyan group-hover:text-black group-hover:border-cyan transition-all duration-300">
-                      <Icon name="play_arrow" className="text-2xl ml-0.5" />
+                    <div className="w-12 h-12 rounded-full bg-plate/90 border border-edge/80 backdrop-blur-md flex items-center justify-center text-text-prime shadow-xl pointer-events-none group-hover:opacity-0 group-hover:scale-75 transition-all duration-200">
+                      <Icon name="play_arrow" className="text-2xl ml-0.5 text-cyan" />
                     </div>
                   </div>
                 ) : (
@@ -658,13 +658,13 @@ export default function MediaPage() {
                     <span className="text-xs font-data uppercase tracking-wider text-text-ghost">{item.type}</span>
                   </div>
                 )}
-                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                  <button onClick={() => setPreviewItem(item)} className="aether-btn-icon !bg-white/10 !border-white/10 !text-white hover:!bg-cyan hover:!text-void">
-                    <Icon name="visibility" className="text-sm" />
+                <div className="absolute inset-0 z-20 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                  <button onClick={() => setPreviewItem(item)} className="aether-btn-icon !w-9 !h-9 !bg-white/10 !border-white/20 !text-white hover:!bg-cyan hover:!text-void hover:!border-cyan transition-all" title="View">
+                    <Icon name="visibility" className="text-base" />
                   </button>
                   {activeTab === 'own' && (
-                    <button onClick={() => openDeleteModal(item)} className="aether-btn-icon alert !bg-white/10 !border-white/10 !text-white">
-                      <Icon name="delete" className="text-sm" />
+                    <button onClick={() => openDeleteModal(item)} className="aether-btn-icon alert !w-9 !h-9 !bg-white/10 !border-white/20 !text-white hover:!bg-red-500 hover:!border-red-500 transition-all" title="Delete">
+                      <Icon name="delete" className="text-base" />
                     </button>
                   )}
                 </div>

@@ -119,13 +119,27 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10)
 
-    // Auto-resolve hierarchy IDs
+    // Auto-resolve and strictly sanitize hierarchy IDs based on role
     let resolvedCompanyId = companyId || null
     let resolvedCircleId = circleId || null
     let resolvedSubcenterId = subcenterId || null
 
-    // For SUBCENTER_ADMIN, auto-fill circle & company from subcenter
-    if (role === ROLES.SUBCENTER_ADMIN && subcenterId) {
+    if (role === ROLES.CENTRAL_ADMIN) {
+      resolvedCompanyId = null
+      resolvedCircleId = null
+      resolvedSubcenterId = null
+    } else if (role === ROLES.COMPANY_ADMIN) {
+      resolvedCircleId = null
+      resolvedSubcenterId = null
+    } else if (role === ROLES.CIRCLE_ADMIN) {
+      resolvedSubcenterId = null
+      if (circleId) {
+        const circ = await prisma.circle.findUnique({ where: { id: circleId } })
+        if (circ) {
+          resolvedCompanyId = circ.companyId
+        }
+      }
+    } else if (role === ROLES.SUBCENTER_ADMIN && subcenterId) {
       const sub = await prisma.subcenter.findUnique({
         where: { id: subcenterId },
         include: { circle: true },
@@ -133,14 +147,6 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
       if (sub && sub.circle) {
         resolvedCircleId = sub.circleId
         resolvedCompanyId = sub.circle.companyId
-      }
-    }
-
-    // For CIRCLE_ADMIN, auto-fill company from circle
-    if (role === ROLES.CIRCLE_ADMIN && circleId) {
-      const circ = await prisma.circle.findUnique({ where: { id: circleId } })
-      if (circ) {
-        resolvedCompanyId = circ.companyId
       }
     }
 
