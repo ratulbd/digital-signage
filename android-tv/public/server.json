@@ -2,8 +2,8 @@
   "apiUrl": "https://api.sbmoffice.net",
   "webTvUrl": "https://tv.sbmoffice.net",
   "cmsUrl": "https://dash.sbmoffice.net",
-  "latestAppVersion": 7,
-  "latestAppVersionName": "1.6",
+  "latestAppVersion": 8,
+  "latestAppVersionName": "1.7",
   "apkUrl": "https://tv.sbmoffice.net/MPL-Dash-TV.apk",
-  "releaseNotes": "Enterprise UI refresh, 1000ms seamless crossfade transitions, auto-hiding diagnostics, and branded dialogs."
+  "releaseNotes": "Accurate schedule messaging, BST upcoming diagnostics, and TV standby fixes."
 }

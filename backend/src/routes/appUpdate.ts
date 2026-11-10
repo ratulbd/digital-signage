@@ -8,10 +8,10 @@ const router = Router()
 
 // Default fallback configuration if server.json is not present
 const DEFAULT_CONFIG = {
-  versionCode: 7,
-  versionName: '1.6',
+  versionCode: 8,
+  versionName: '1.7',
   apkUrl: 'https://tv.sbmoffice.net/MPL-Dash-TV.apk',
-  releaseNotes: 'Enterprise UI refresh, 1000ms seamless crossfade transitions, auto-hiding diagnostics, and branded dialogs.'
+  releaseNotes: 'Accurate schedule messaging, BST upcoming diagnostics, and TV standby fixes.'
 }
 
 function loadServerConfig() {

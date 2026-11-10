@@ -889,27 +889,8 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
       return { ...m, url, tvUrl }
     }
 
-    const filterExisting = async (items: any[]) => {
-      if (process.env.S3_PUBLIC_ENDPOINT) {
-        return items
-      }
-      if (isS3Enabled) {
-        const checks = await Promise.all(
-          items.map(async (m) => {
-            return {
-              m,
-              exists: await fileExistsInS3(m.url.replace(/^\//, '')),
-            }
-          })
-        )
-        return checks.filter((c) => c.exists).map((c) => c.m)
-      }
-      return items.filter((m) => fs.existsSync(path.join(uploadsDir, m.filename)))
-    }
-
     const resolve = async (items: any[]) => {
-      const existing = await filterExisting(items)
-      return Promise.all(existing.map(addUrl))
+      return Promise.all(items.map(addUrl))
     }
 
     if (req.user?.role === ROLES.CENTRAL_ADMIN) {
