@@ -1,9 +1,9 @@
 {
-  "apiUrl": "http://202.74.241.50:8888",
-  "webTvUrl": "http://202.74.241.50:8888/tv/",
-  "cmsUrl": "http://202.74.241.50:8888",
-  "latestAppVersion": 6,
-  "latestAppVersionName": "1.5",
-  "apkUrl": "http://202.74.241.50:8888/tv/MPL-Dash-TV.apk",
-  "releaseNotes": "Migrated default server to 202.74.241.50:8888 with single-port multiplexing and local MinIO streaming."
+  "apiUrl": "https://api.sbmoffice.net",
+  "webTvUrl": "https://tv.sbmoffice.net",
+  "cmsUrl": "https://dash.sbmoffice.net",
+  "latestAppVersion": 7,
+  "latestAppVersionName": "1.6",
+  "apkUrl": "https://tv.sbmoffice.net/MPL-Dash-TV.apk",
+  "releaseNotes": "Enterprise UI refresh, 1000ms seamless crossfade transitions, auto-hiding diagnostics, and branded dialogs."
 }
