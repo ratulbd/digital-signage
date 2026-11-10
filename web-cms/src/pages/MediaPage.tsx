@@ -646,12 +646,10 @@ export default function MediaPage() {
                 {item.type === 'IMAGE' ? (
                   <img src={`${item.url}`} alt={item.filename} className="w-full h-full object-cover grayscale-[0.3] group-hover:grayscale-0 transition-all duration-500" />
                 ) : item.type === 'VIDEO' ? (
-                  <div className="w-full h-full relative bg-black">
-                    <video src={`${item.url}`} preload="metadata" muted className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                      <div className="w-10 h-10 rounded-full bg-white/90 flex items-center justify-center shadow-lg">
-                        <Icon name="play_arrow" className="text-xl text-text-prime ml-0.5" />
-                      </div>
+                  <div className="w-full h-full relative bg-slate-950 flex items-center justify-center">
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-900/60 to-transparent pointer-events-none" />
+                    <div className="relative z-10 w-12 h-12 rounded-full bg-plate/90 border border-edge/80 backdrop-blur-md flex items-center justify-center text-text-prime shadow-xl group-hover:scale-110 group-hover:bg-cyan group-hover:text-black group-hover:border-cyan transition-all duration-300">
+                      <Icon name="play_arrow" className="text-2xl ml-0.5" />
                     </div>
                   </div>
                 ) : (

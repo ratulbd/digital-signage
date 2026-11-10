@@ -63,7 +63,12 @@ The application is built on a decoupled, three-tier architecture that is fully c
 2.  **Backend REST API**: An Express.js application written in TypeScript. It handles JWT authentication, enforces Role-Based Access Control (RBAC), exposes CRUD routes, writes audit logs, manages file uploads, and acts as the real-time coordinator using Socket.io.
 3.  **Database Layer**: Uses Prisma ORM with a PostgreSQL database in production and SQLite during local development fallback.
 4.  **Real-Time & Caching Layer**: Redis manages the transient enrollment codes (pairing and repair codes) and distributes WebSocket events across backend nodes using the Socket.io Redis adapter.
-5.  **Object Storage (Media Delivery)**: MinIO simulates S3 locally, offering public-read read buckets and pre-signed write URLs. It drops back to local filesystem storage if S3 credentials are not configured.
+5.  **Object Storage (Media Delivery & Storage Invariant)**: 
+    *   **Encrypted Storage Vault**: All media assets reside exclusively within the Linux VM's 100 GB LUKS2 encrypted volume (`/opt/vault-data/minio_data/digital-signage-media/uploads`) served by MinIO (`sys-runtime-svc-store-1`). Zero media files are stored on Hostever disk.
+    *   **Adaptive Dual-Channel Media Delivery**:
+        *   **Android TV / Edge Displays**: Connect directly over local IP `http://202.74.241.50:8888/digital-signage-media/...` for zero-latency local playback.
+        *   **Web CMS Admin Dashboard (`https://dash.sbmoffice.net`)**: Connects over an automated, outbound Cloudflare Zero-Trust Tunnel (`sys-tunnel` container on VM `202.74.241.50`) managed and synced dynamically by `sys-worker.service` to `POST /api/media/worker/tunnel-sync`. This completely prevents browser Mixed Content blocking while keeping all assets in the LUKS2 vault.
+        *   **Third-Party Gateways Forbidden**: External cloud storage gateways (such as Storj) are strictly disallowed to prevent billing, credential, and data leakage risks.
 6.  **Observability & Monitoring**: Prometheus scrapes custom and default HTTP/WS metrics from the backend API `/metrics` endpoint. Grafana visualizes these metrics on pre-configured dashboards.
 
 ---

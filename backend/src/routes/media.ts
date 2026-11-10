@@ -31,6 +31,7 @@ import {
   completeMultipartUpload,
   abortMultipartUpload,
   getS3PublicUrl,
+  setTunnelUrl,
 } from '../services/s3'
 import { transcodeForTV } from '../services/transcode'
 import { ioInstance } from '../services/socket'
@@ -359,6 +360,20 @@ router.post('/worker/complete', async (req, res) => {
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
+})
+
+// ── Cloudflare HTTPS Tunnel Sync for Mixed-Content-Free Web CMS ─────────────
+router.post('/worker/tunnel-sync', (req, res) => {
+  const secret = process.env.WORKER_HMAC_SECRET || 'ds_wrk_dde26ace0114eb0d249324b4e2970eae885b31d90213b5cc6ff3134d40097569'
+  if (req.headers['x-worker-secret'] !== secret) {
+    return res.status(401).json({ error: 'Unauthorized worker' })
+  }
+  const { tunnelUrl } = req.body
+  if (tunnelUrl && typeof tunnelUrl === 'string' && tunnelUrl.startsWith('https://')) {
+    setTunnelUrl(tunnelUrl)
+    return res.json({ success: true, activeTunnelUrl: tunnelUrl })
+  }
+  res.status(400).json({ error: 'Valid HTTPS tunnelUrl required' })
 })
 
 // ── Confirm upload after browser PUT to Storj completes ─────────────────────────

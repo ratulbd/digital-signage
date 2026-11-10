@@ -17,7 +17,10 @@
 ## 2. Repository Module Responsibilities
 - **`backend/src/middleware/auth.ts`:** JWT verification (`authMiddleware`, `deviceAuthMiddleware`) and hierarchical role guards (`requireCentralAdmin`, `requireCompanyAdmin`, `requireCircleAdmin`, `requireAnyAdmin`).
 - **`backend/src/types/index.ts`:** Defines `rolePowerLevel` (`CENTRAL_ADMIN: 4`, `COMPANY_ADMIN: 3`, `CIRCLE_ADMIN: 2`, `SUBCENTER_ADMIN: 1`).
-- **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly to the Linux VM (`http://202.74.241.50:8888`) with direct URL resolution (`resolveMediaUrl` -> `http://202.74.241.50:8888/digital-signage-media/uploads/...`). External cloud gateways (such as Storj) are strictly forbidden to ensure zero data leakage and 100% LUKS encrypted storage. Hostever NVMe disk is preserved exclusively for PostgreSQL and application code (zero media storage).
+- **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly to the Linux VM (`202.74.241.50`) with zero media storage on Hostever disk. Uses **Adaptive Dual-Channel Delivery**:
+  - **TV Endpoints (`/api/devices/:id/schedule`):** Resolves direct to `http://202.74.241.50:8888/digital-signage-media/uploads/...` for local wire speed, zero latency, and internal branch network reliability.
+  - **Web CMS Endpoints (`https://dash.sbmoffice.net`):** Resolves automatically to the active Cloudflare HTTPS Zero-Trust tunnel (`https://*.trycloudflare.com/digital-signage-media/uploads/...`), synchronized via `sys-worker.service` on the Linux VM, preventing browser W3C Mixed Content blocks while ensuring 0 bytes of media touch Hostever storage.
+  - External cloud gateways (such as Storj) are strictly forbidden to ensure zero data leakage and 100% LUKS2 encrypted storage on the Linux VM. Hostever NVMe disk is preserved exclusively for PostgreSQL and application code.
 - **`backend/src/services/audit.ts`:** Central `logAction` helper invoked across 17+ route handlers to persist administrative mutations in `AuditLog`.
 - **`android-tv-native/.../PlayerActivity.kt`:** Native playback engine managing `playCurrent`, `connectSocket`, `loadSchedule`, `updateActiveSchedule`, `reportPlayback`, and OTA APK self-update (`checkForUpdate`).
 

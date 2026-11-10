@@ -110,20 +110,32 @@ function getRequestHost(req: any): string | null {
   return null
 }
 
+let activeTunnelUrl: string | null = null
+
+export function setTunnelUrl(url: string | null) {
+  activeTunnelUrl = url ? url.replace(/\/+$/, '') : null
+  console.log('[S3] Updated active HTTPS tunnel URL:', activeTunnelUrl)
+}
+
+export function getTunnelUrl(): string | null {
+  return activeTunnelUrl
+}
+
 export function getPublicFileUrl(key: string, req?: any): string {
-  let base = process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888'
+  const isHttpsClient = req?.headers?.['x-forwarded-proto'] === 'https' ||
+    req?.headers?.['x-client-proto'] === 'https' ||
+    req?.headers?.['origin']?.includes('dash.sbmoffice.net') ||
+    req?.headers?.['referer']?.includes('dash.sbmoffice.net')
+
+  let base = (isHttpsClient && activeTunnelUrl)
+    ? activeTunnelUrl
+    : (process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888')
+
   if (base.includes('localhost') && req) {
     const actualHost = getRequestHost(req)
     if (actualHost && actualHost !== 'localhost' && actualHost !== '127.0.0.1') {
       base = base.replace(/localhost/, actualHost)
     }
-  }
-  const proto = req?.headers?.['x-client-proto'] || req?.headers?.['x-forwarded-proto']
-  // Only upgrade to https if base is a hostname that supports SSL (NOT an IP:port like 202.74.241.50:8888)
-  if (proto === 'https' && base.startsWith('http://') && !base.includes('202.74.241.50') && !base.includes(':8888')) {
-    base = base.replace(/^http:\/\//, 'https://')
-  } else if (proto === 'http' && base.startsWith('https://')) {
-    base = base.replace(/^https:\/\//, 'http://')
   }
   const cleanKey = key.replace(/^\/+/, '')
   return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
