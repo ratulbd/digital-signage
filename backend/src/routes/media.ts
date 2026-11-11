@@ -21,6 +21,7 @@ import { logAction } from '../services/audit'
 import {
   isS3Enabled,
   uploadToS3,
+  uploadStreamToS3,
   downloadFromS3,
   deleteFromS3,
   getPublicFileUrl,
@@ -303,11 +304,7 @@ router.post('/presign', authMiddleware, async (req: AuthRequest, res) => {
     const safeFilename = 'file-' + uniqueSuffix + ext
     const s3Key = `uploads/${safeFilename}`
 
-    let presignedUrl = await generatePresignedUploadUrl(s3Key, contentType)
-    const proto = req.headers['x-client-proto'] || req.headers['x-forwarded-proto']
-    if (proto === 'https' && presignedUrl.startsWith('http://')) {
-      presignedUrl = presignedUrl.replace(/^http:\/\//, 'https://')
-    }
+    const presignedUrl = await generatePresignedUploadUrl(s3Key, contentType, 1800, req)
     const publicUrl = await resolveMediaUrl(s3Key, req)
 
     res.json({ presignedUrl, s3Key, publicUrl, safeFilename })
@@ -379,15 +376,38 @@ router.post('/worker/tunnel-sync', (req, res) => {
   res.status(400).json({ error: 'Valid HTTPS tunnelUrl required' })
 })
 
+// ── Direct Vault Upload via Node.js Stream (Zero Hostever Disk Storage) ────────
+router.put('/upload-direct/*', async (req, res) => {
+  try {
+    const rawKey = (req.params as any)[0] || (req.params as any).key
+    if (!rawKey) return res.status(400).json({ error: 'Key required' })
+    const cleanKey = String(rawKey).replace(/^\/+/, '')
+
+    const contentLength = parseInt(req.headers['content-length'] || '0', 10)
+    const contentType = req.headers['content-type'] || 'application/octet-stream'
+
+    if (!isS3Enabled) {
+      return res.status(500).json({ error: 'S3 storage client not initialized' })
+    }
+
+    await uploadStreamToS3(cleanKey, req, contentLength, contentType)
+
+    return res.status(200).json({ success: true, key: cleanKey })
+  } catch (err: any) {
+    console.error('[Upload-Direct] Error streaming to vault:', err.message)
+    return res.status(500).json({ error: 'Failed to stream file to vault: ' + err.message })
+  }
+})
+
 // ── Stream media from MinIO vault (zero disk storage, 100% HTTPS proxy) ───────
 router.get('/stream/*', (req, res) => {
   const rawKey = (req.params as any)[0] || (req.params as any).key
   if (!rawKey) return res.status(400).send('Key required')
   const cleanKey = String(rawKey).replace(/^\/+/, '')
 
-  const tunnel = getTunnelUrl()
-  const targetUrl = tunnel
-    ? `${tunnel}/${S3_BUCKET_NAME}/${cleanKey}`
+  const activeTunnel = getTunnelUrl()
+  const targetUrl = activeTunnel
+    ? `${activeTunnel}/${S3_BUCKET_NAME}/${cleanKey}`
     : `http://202.74.241.50:8888/${S3_BUCKET_NAME}/${cleanKey}`
   
   const headers: Record<string, string> = {}
@@ -549,12 +569,11 @@ router.post('/multipart/init', authMiddleware, async (req: AuthRequest, res) => 
     const totalParts = Math.ceil(size / partSize)
     const partPromises: Promise<{ partNumber: number; url: string }>[] = []
 
-    const isHttps = req.headers['x-forwarded-proto'] === 'https'
     for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
       partPromises.push(
-        generatePresignedPartUrl(s3Key, uploadId, partNumber, 7200).then((url) => ({
+        generatePresignedPartUrl(s3Key, uploadId, partNumber, 7200, req).then((url) => ({
           partNumber,
-          url: isHttps && url.startsWith('http://') ? url.replace(/^http:\/\//, 'https://') : url,
+          url,
         }))
       )
     }
@@ -939,19 +958,15 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
 
     const addUrl = async (m: any) => {
       let url = m.url
-      if (!m.url?.startsWith('http')) {
-        if (isS3Enabled) {
-          url = await resolveMediaUrl(m.url.replace(/^\//, ''), req)
-        } else {
-          url = `${API_URL}${m.url}`
+      if (url) {
+        if (url.includes('/digital-signage-media/') || url.includes('202.74.241.50') || !url.startsWith('http')) {
+          url = isS3Enabled ? await resolveMediaUrl(url, req) : `${API_URL}${url}`
         }
       }
       let tvUrl = m.tvUrl
-      if (tvUrl && !tvUrl.startsWith('http')) {
-        if (isS3Enabled) {
-          tvUrl = await resolveMediaUrl(tvUrl.replace(/^\//, ''), req)
-        } else {
-          tvUrl = `${API_URL}${tvUrl}`
+      if (tvUrl) {
+        if (tvUrl.includes('/digital-signage-media/') || tvUrl.includes('202.74.241.50') || !tvUrl.startsWith('http')) {
+          tvUrl = isS3Enabled ? await resolveMediaUrl(tvUrl, req) : `${API_URL}${tvUrl}`
         }
       }
       return { ...m, url, tvUrl }

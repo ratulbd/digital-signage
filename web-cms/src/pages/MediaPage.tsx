@@ -221,7 +221,7 @@ export default function MediaPage() {
     let currentS3Key: string | null = null;
 
     try {
-      // ── Direct Cloud Upload (Storj S3) ──────────────────────────────────
+      // ── Direct Vault Storage Upload (MinIO S3) ──────────────────────────
       const ext = uploadFile.name.substring(uploadFile.name.lastIndexOf('.')).toLowerCase();
       const inferredContentType = uploadFile.type || (
         ['.mp4', '.m4v'].includes(ext) ? 'video/mp4' :
@@ -252,6 +252,13 @@ export default function MediaPage() {
             const xhr = new XMLHttpRequest();
             xhr.open('PUT', presignResult.presignedUrl);
             xhr.setRequestHeader('Content-Type', inferredContentType);
+            
+            // If routed via API streaming proxy, pass authorization header
+            const token = localStorage.getItem('token');
+            if (token && presignResult.presignedUrl.includes('/upload-direct/')) {
+              xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+            }
+
             xhr.upload.onprogress = (e) => {
               if (controller.signal.aborted) { xhr.abort(); return; }
               const loaded = e.loaded || 0; const total = e.total || totalBytes;
@@ -267,8 +274,8 @@ export default function MediaPage() {
               }
               setUploadState((prev) => ({ progress: pct, loaded, total, speed: speedStr || prev.speed, eta: etaStr || prev.eta, stage: 'uploading' }));
             };
-            xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Direct cloud upload failed: HTTP ${xhr.status}`));
-            xhr.onerror = () => reject(new Error('Network error during direct cloud upload to Storj'));
+            xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Vault upload failed: HTTP ${xhr.status}`));
+            xhr.onerror = () => reject(new Error('Network error during upload to media vault. Please check connection.'));
             xhr.onabort = () => reject(new Error('Upload cancelled'));
             controller.signal.addEventListener('abort', () => xhr.abort());
             xhr.send(uploadFile);
@@ -389,8 +396,8 @@ export default function MediaPage() {
           const workers = Array.from({ length: Math.min(CONCURRENCY, parts.length) }, () => worker());
           await Promise.all(workers);
 
-          // Finalize multipart assembly directly on Storj S3
-          setUploadState((prev) => ({ ...prev, progress: 99, stage: 'processing', eta: 'Assembling cloud storage...' }));
+          // Finalize multipart assembly directly on MinIO vault
+          setUploadState((prev) => ({ ...prev, progress: 99, stage: 'processing', eta: 'Finalizing media vault storage...' }));
           await api.post('/media/multipart/complete', {
             uploadId,
             s3Key,

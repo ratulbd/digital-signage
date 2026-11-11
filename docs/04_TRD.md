@@ -19,7 +19,7 @@
 - **`backend/src/types/index.ts`:** Defines `rolePowerLevel` (`CENTRAL_ADMIN: 4`, `COMPANY_ADMIN: 3`, `CIRCLE_ADMIN: 2`, `SUBCENTER_ADMIN: 1`).
 - **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly to the Linux VM (`202.74.241.50`) with zero media storage on Hostever disk. Uses **Adaptive Dual-Channel Delivery**:
   - **TV Endpoints (`/api/devices/:id/schedule`):** Resolves direct to `http://202.74.241.50:8888/digital-signage-media/uploads/...` for local wire speed, zero latency, and internal branch network reliability.
-  - **Web CMS Endpoints (`https://dash.sbmoffice.net`):** Resolves automatically to the active Cloudflare HTTPS Zero-Trust tunnel (`https://*.trycloudflare.com/digital-signage-media/uploads/...`), synchronized via `sys-worker.service` on the Linux VM, preventing browser W3C Mixed Content blocks while ensuring 0 bytes of media touch Hostever storage.
+  - **Web CMS Endpoints (`https://dash.sbmoffice.net`):** Resolves permanently to direct backend proxy stream (`https://api.sbmoffice.net/api/media/stream/:key`), and uploads stream in-memory via `https://api.sbmoffice.net/api/media/upload-direct/:key` straight into the Linux VM MinIO vault (`sys-runtime-svc-store-1`) with zero disk buffering on Hostever NVMe. Ephemeral 24h quick tunnels (`trycloudflare.com`) are permanently deprecated.
   - External cloud gateways (such as Storj) are strictly forbidden to ensure zero data leakage and 100% LUKS2 encrypted storage on the Linux VM. Hostever NVMe disk is preserved exclusively for PostgreSQL and application code.
 - **`backend/src/services/audit.ts`:** Central `logAction` helper invoked across 17+ route handlers to persist administrative mutations in `AuditLog`.
 - **`android-tv-native/.../PlayerActivity.kt`:** Native playback engine managing `playCurrent`, `connectSocket`, `loadSchedule`, `updateActiveSchedule`, `reportPlayback`, and OTA APK self-update (`checkForUpdate`).
@@ -29,7 +29,7 @@
 ## 3. Core API & Socket Contracts
 - **Auth:** `POST /api/auth/login`, `GET /api/auth/me`, verification & password update endpoints.
 - **Hierarchy:** `/api/companies`, `/api/circles`, `/api/subcenters`, `/api/users`.
-- **Media:** `GET /api/media`, `POST /api/media/upload`, `POST /api/media/presign`, `POST /api/media/confirm-upload`, `POST /api/media/multipart/init`, `POST /api/media/multipart/complete`, `POST /api/media/:id/publish`, `DELETE /api/media/:id` (plus `POST /api/media/:id/delete` for cPanel WAF compatibility).
+- **Media:** `GET /api/media`, `PUT /api/media/upload-direct/*` (in-memory streaming direct upload to MinIO vault), `GET /api/media/stream/*` (HTTP 206 partial content proxy stream), `POST /api/media/upload`, `POST /api/media/presign`, `POST /api/media/confirm-upload`, `POST /api/media/multipart/init`, `POST /api/media/multipart/complete`, `POST /api/media/:id/publish`, `DELETE /api/media/:id` (plus `POST /api/media/:id/delete` for cPanel WAF compatibility).
 - **Devices & Pairing:** `GET /api/devices`, `POST /api/devices/register`, `GET /api/devices/:id/schedule`, `POST /api/devices/:id/heartbeat`, `POST /api/devices/:id/playback`.
 - **Socket.io Events:**
   - *Client → Server:* `register`, `heartbeat`, `playback_started`, `playback_ended`.

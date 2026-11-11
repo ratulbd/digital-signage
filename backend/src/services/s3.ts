@@ -19,11 +19,46 @@ import { mediaUploadsTotal, mediaDownloadsTotal } from './metrics'
 
 const TUNNEL_CACHE_FILE = path.join(process.cwd(), '.tunnel_url')
 
+let activeTunnelUrl: string | null = null
+
+// Initialize cached tunnel URL from disk on module load
+try {
+  if (fs.existsSync(TUNNEL_CACHE_FILE)) {
+    const saved = fs.readFileSync(TUNNEL_CACHE_FILE, 'utf8').trim()
+    if (saved.startsWith('https://')) {
+      activeTunnelUrl = saved.replace(/\/+$/, '')
+      console.log('[S3] Restored active HTTPS tunnel URL from persistent cache:', activeTunnelUrl)
+    }
+  }
+} catch (e) {
+  // Ignore filesystem cache read error
+}
+
+if (!activeTunnelUrl && process.env.S3_TUNNEL_URL && process.env.S3_TUNNEL_URL.startsWith('https://')) {
+  activeTunnelUrl = process.env.S3_TUNNEL_URL.replace(/\/+$/, '')
+}
+
+export function setTunnelUrl(url: string | null) {
+  activeTunnelUrl = url ? url.replace(/\/+$/, '') : null
+  console.log('[S3] Updated active HTTPS tunnel URL:', activeTunnelUrl)
+  if (activeTunnelUrl) {
+    try {
+      fs.writeFileSync(TUNNEL_CACHE_FILE, activeTunnelUrl, 'utf8')
+    } catch (e) {
+      // Ignore cache write error
+    }
+  }
+}
+
+export function getTunnelUrl(): string | null {
+  return activeTunnelUrl
+}
+
 const endpoint = process.env.S3_ENDPOINT || 'http://202.74.241.50:8888'
 const publicEndpoint = process.env.S3_PUBLIC_ENDPOINT || endpoint
 const region = process.env.S3_REGION || 'us-east-1'
-const accessKeyId = process.env.S3_ACCESS_KEY_ID || 'minioadmin'
-const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || 'minioadmin'
+const accessKeyId = process.env.S3_ACCESS_KEY_ID || 'storeadmin'
+const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || 'MinioVault#edc376e29ae4fcd3ba22fb2f61ca9387'
 export const S3_BUCKET_NAME = process.env.S3_BUCKET_NAME || 'digital-signage-media'
 const forcePathStyle = process.env.S3_FORCE_PATH_STYLE !== 'false'
 
@@ -38,26 +73,59 @@ export const s3Client = isS3Enabled
     })
   : null
 
-export const presignS3Client = isS3Enabled
-  ? new S3Client({
-      endpoint: publicEndpoint!,
-      region,
-      credentials: { accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! },
-      forcePathStyle,
-    })
-  : null
+export function getPresignClient(req?: any): S3Client {
+  const isHttps = req?.headers?.['x-forwarded-proto'] === 'https' ||
+    req?.headers?.['x-client-proto'] === 'https' ||
+    req?.headers?.origin?.includes('dash.sbmoffice.net') ||
+    req?.headers?.referer?.includes('dash.sbmoffice.net') ||
+    (process.env.API_URL && process.env.API_URL.startsWith('https://')) ||
+    true
+
+  const clientEndpoint = (isHttps && activeTunnelUrl) ? activeTunnelUrl : publicEndpoint
+
+  return new S3Client({
+    endpoint: clientEndpoint!,
+    region,
+    credentials: { accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! },
+    forcePathStyle,
+  })
+}
+
+export const presignS3Client = isS3Enabled ? getPresignClient() : null
 
 export async function uploadToS3(
   key: string,
   buffer: Buffer,
   contentType: string
 ): Promise<string> {
-  if (!s3Client) throw new Error('S3 is not configured')
-  await s3Client.send(
+  const client = getPresignClient() || s3Client
+  if (!client) throw new Error('S3 is not configured')
+  await client.send(
     new PutObjectCommand({
       Bucket: S3_BUCKET_NAME,
       Key: key,
       Body: buffer,
+      ContentType: contentType,
+    })
+  )
+  mediaUploadsTotal.inc()
+  return key
+}
+
+export async function uploadStreamToS3(
+  key: string,
+  stream: any,
+  contentLength?: number,
+  contentType = 'application/octet-stream'
+): Promise<string> {
+  const client = getPresignClient() || s3Client
+  if (!client) throw new Error('S3 is not configured')
+  await client.send(
+    new PutObjectCommand({
+      Bucket: S3_BUCKET_NAME,
+      Key: key,
+      Body: stream,
+      ContentLength: contentLength && contentLength > 0 ? contentLength : undefined,
       ContentType: contentType,
     })
   )
@@ -114,70 +182,32 @@ function getRequestHost(req: any): string | null {
   return null
 }
 
-let activeTunnelUrl: string | null = null
-
-// Initialize cached tunnel URL from disk on module load
-try {
-  if (fs.existsSync(TUNNEL_CACHE_FILE)) {
-    const saved = fs.readFileSync(TUNNEL_CACHE_FILE, 'utf8').trim()
-    if (saved.startsWith('https://')) {
-      activeTunnelUrl = saved.replace(/\/+$/, '')
-      console.log('[S3] Restored active HTTPS tunnel URL from persistent cache:', activeTunnelUrl)
-    }
-  }
-} catch (e) {
-  // Ignore filesystem cache read error
-}
-
-export function setTunnelUrl(url: string | null) {
-  activeTunnelUrl = url ? url.replace(/\/+$/, '') : null
-  console.log('[S3] Updated active HTTPS tunnel URL:', activeTunnelUrl)
-  if (activeTunnelUrl) {
-    try {
-      fs.writeFileSync(TUNNEL_CACHE_FILE, activeTunnelUrl, 'utf8')
-    } catch (e) {
-      // Ignore cache write error
-    }
-  }
-}
-
-export function getTunnelUrl(): string | null {
-  return activeTunnelUrl
-}
-
 export function getPublicFileUrl(key: string, req?: any): string {
   const isDevice = Boolean(req?.device || req?.headers?.['x-device-token'])
-  const isHttpsClient = !isDevice && (
-    req?.headers?.['x-forwarded-proto'] === 'https' ||
-    req?.headers?.['x-client-proto'] === 'https' ||
-    req?.headers?.origin?.includes('dash.sbmoffice.net') ||
-    req?.headers?.referer?.includes('dash.sbmoffice.net') ||
-    req?.headers?.host?.includes('sbmoffice.net') ||
-    (process.env.API_URL && process.env.API_URL.startsWith('https://'))
-  )
-
-  const cleanKey = key.replace(/^\/+/, '')
-
-  // For HTTPS Web CMS clients: strictly return trusted HTTPS URL
-  if (isHttpsClient) {
-    if (activeTunnelUrl) {
-      return `${activeTunnelUrl}/${S3_BUCKET_NAME}/${cleanKey}`
-    }
-    // Fail-safe streaming proxy via Hostever backend (100% trusted HTTPS, zero Hostever disk usage)
-    const apiBase = (process.env.API_URL || 'https://api.sbmoffice.net').replace(/\/+$/, '')
-    return `${apiBase}/api/media/stream/${cleanKey}`
+  let cleanKey = key.replace(/^\/+/, '')
+  if (cleanKey.includes('/digital-signage-media/')) {
+    cleanKey = cleanKey.split('/digital-signage-media/')[1]
   }
 
-  // For Android TV devices or local LAN players: direct VM MinIO endpoint
-  let base = process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888'
-
-  if (base.includes('localhost') && req) {
-    const actualHost = getRequestHost(req)
-    if (actualHost && actualHost !== 'localhost' && actualHost !== '127.0.0.1') {
-      base = base.replace(/localhost/, actualHost)
+  // Devices (Android TV): use direct VM MinIO endpoint or tunnel
+  if (isDevice) {
+    let base = process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint || 'http://202.74.241.50:8888'
+    if (base.includes('localhost') && req) {
+      const actualHost = getRequestHost(req)
+      if (actualHost && actualHost !== 'localhost' && actualHost !== '127.0.0.1') {
+        base = base.replace(/localhost/, actualHost)
+      }
     }
+    return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
   }
-  return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
+
+  // Web CMS / Browser users: ALWAYS use HTTPS (Cloudflare Tunnel or Backend Stream Proxy)
+  if (activeTunnelUrl) {
+    return `${activeTunnelUrl}/${S3_BUCKET_NAME}/${cleanKey}`
+  }
+
+  const apiBase = (process.env.API_URL || 'https://api.sbmoffice.net').replace(/\/+$/, '')
+  return `${apiBase}/api/media/stream/${cleanKey}`
 }
 
 export function resolvePublicUrl(url: string, req?: any): string {
@@ -198,10 +228,12 @@ export async function getSignedFileUrl(key: string, expiresIn = 604800): Promise
 
 /**
  * Returns an accessible URL for a media file stored in the Linux VM MinIO vault.
- * Always resolves to the direct public MinIO URL on 202.74.241.50:8888.
  */
 export async function resolveMediaUrl(key: string, req?: any): Promise<string> {
-  const cleanKey = key.replace(/^\/+/, '')
+  let cleanKey = key.replace(/^\/+/, '')
+  if (cleanKey.includes('/digital-signage-media/')) {
+    cleanKey = cleanKey.split('/digital-signage-media/')[1]
+  }
   return getPublicFileUrl(cleanKey, req)
 }
 
@@ -213,15 +245,28 @@ export async function resolveMediaUrl(key: string, req?: any): Promise<string> {
 export async function generatePresignedUploadUrl(
   key: string,
   contentType: string,
-  expiresIn = 1800
+  expiresIn = 1800,
+  req?: any
 ): Promise<string> {
-  if (!presignS3Client) throw new Error('S3 is not configured')
+  const isHttps = req?.headers?.['x-forwarded-proto'] === 'https' ||
+    req?.headers?.['x-client-proto'] === 'https' ||
+    req?.headers?.origin?.includes('dash.sbmoffice.net') ||
+    req?.headers?.referer?.includes('dash.sbmoffice.net') ||
+    (process.env.API_URL && process.env.API_URL.startsWith('https://')) ||
+    true
+
+  if (isHttps && !activeTunnelUrl) {
+    const apiBase = (process.env.API_URL || 'https://api.sbmoffice.net').replace(/\/+$/, '')
+    return `${apiBase}/api/media/upload-direct/${key}`
+  }
+
+  const client = getPresignClient(req)
   const command = new PutObjectCommand({
     Bucket: S3_BUCKET_NAME,
     Key: key,
     ContentType: contentType,
   })
-  return getSignedUrl(presignS3Client, command, { expiresIn })
+  return getSignedUrl(client, command, { expiresIn })
 }
 
 /**
@@ -250,16 +295,17 @@ export async function generatePresignedPartUrl(
   key: string,
   uploadId: string,
   partNumber: number,
-  expiresIn = 7200
+  expiresIn = 7200,
+  req?: any
 ): Promise<string> {
-  if (!presignS3Client) throw new Error('S3 is not configured')
+  const client = getPresignClient(req)
   const command = new UploadPartCommand({
     Bucket: S3_BUCKET_NAME,
     Key: key,
     UploadId: uploadId,
     PartNumber: partNumber,
   })
-  return getSignedUrl(presignS3Client, command, { expiresIn })
+  return getSignedUrl(client, command, { expiresIn })
 }
 
 /**
