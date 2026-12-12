@@ -416,7 +416,9 @@ router.get('/stream/*', (req, res) => {
   }
 
   const client = targetUrl.startsWith('https://') ? https : http
-  const upstream = client.get(targetUrl, { headers }, (upstreamRes) => {
+  let activeUpstreamRes: http.IncomingMessage | null = null
+  const upstream = client.get(targetUrl, { headers, timeout: 30000 }, (upstreamRes) => {
+    activeUpstreamRes = upstreamRes
     res.status(upstreamRes.statusCode || 200)
 
     const copyHeaders = [
@@ -435,7 +437,26 @@ router.get('/stream/*', (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=86400')
     res.setHeader('Access-Control-Allow-Origin', '*')
 
+    upstreamRes.on('error', (err) => {
+      console.error('[Stream] Upstream response error:', err.message)
+      if (!res.headersSent) {
+        res.status(502).end()
+      } else {
+        res.end()
+      }
+    })
+
+    res.on('error', (err) => {
+      console.error('[Stream] Client response error:', err.message)
+      upstreamRes.destroy()
+      upstream.destroy()
+    })
+
     upstreamRes.pipe(res)
+  })
+
+  upstream.on('timeout', () => {
+    upstream.destroy(new Error('Upstream vault request timed out'))
   })
 
   upstream.on('error', (err) => {
@@ -445,6 +466,9 @@ router.get('/stream/*', (req, res) => {
   })
 
   req.on('close', () => {
+    if (activeUpstreamRes) {
+      activeUpstreamRes.destroy()
+    }
     upstream.destroy()
   })
 })
@@ -752,7 +776,10 @@ router.post('/upload-chunk/finalize', authMiddleware, async (req: AuthRequest, r
       })
     }
     writeStream.end()
-    await new Promise<void>((resolve) => writeStream.on('finish', resolve))
+    await new Promise<void>((resolve, reject) => {
+      writeStream.on('finish', resolve)
+      writeStream.on('error', reject)
+    })
 
     // Clean up chunk files
     for (let i = 0; i < Number(totalChunks); i++) {

@@ -1,11 +1,18 @@
 import express from 'express'
 import { createServer } from 'http'
 import { Server } from 'socket.io'
-import cors from 'cors'
 import dotenv from 'dotenv'
 import path from 'path'
 
 dotenv.config()
+
+process.on('uncaughtException', (err) => {
+  console.error('[FATAL] Uncaught Exception:', err)
+})
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[FATAL] Unhandled Rejection:', reason)
+})
 
 import { prisma } from './services/prisma'
 import { authMiddleware, requireCompanyAdmin } from './middleware/auth'
@@ -36,16 +43,22 @@ const io = new Server(httpServer, {
 })
 
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', req.headers.origin || '*')
+  const origin = req.headers.origin
+  if (origin) {
+    res.header('Access-Control-Allow-Origin', origin)
+    res.header('Vary', 'Origin')
+    res.header('Access-Control-Allow-Credentials', 'true')
+  } else {
+    res.header('Access-Control-Allow-Origin', '*')
+  }
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH')
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-token')
-  res.header('Access-Control-Allow-Credentials', 'true')
+  res.header('Access-Control-Max-Age', '86400')
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(200)
+    return res.sendStatus(204)
   }
   next()
 })
-app.use(cors())
 app.use(express.json())
 app.use(metricsMiddleware)
 if (!isS3Enabled) {
@@ -72,7 +85,14 @@ app.get('/metrics', authMiddleware, requireCompanyAdmin, async (req, res) => {
 
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('Unhandled Server Error:', err)
-  res.header('Access-Control-Allow-Origin', req.headers.origin || '*')
+  const origin = req.headers.origin
+  if (origin) {
+    res.header('Access-Control-Allow-Origin', origin)
+    res.header('Vary', 'Origin')
+    res.header('Access-Control-Allow-Credentials', 'true')
+  } else {
+    res.header('Access-Control-Allow-Origin', '*')
+  }
   res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' })
 })
 
@@ -80,10 +100,17 @@ setupSocketHandlers(io)
 
 const PORT = process.env.PORT || 3001
 
+httpServer.on('error', (err: NodeJS.ErrnoException) => {
+  console.error('[HTTP] Server error:', err)
+  if (err.code === 'EADDRINUSE') {
+    process.exit(1)
+  }
+})
+
 httpServer.listen(PORT, async () => {
   console.log(`Server running on http://localhost:${PORT}`)
   // Setup S3 bucket (create + public read policy + CORS for direct browser uploads)
-  if (isS3Enabled && !process.env.WORKER_HMAC_SECRET) {
+  if (isS3Enabled && process.env.SKIP_S3_STARTUP_SETUP !== 'true' && !process.env.WORKER_HMAC_SECRET) {
     await setupS3Bucket()
     await setupBucketCors()
   }

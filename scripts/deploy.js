@@ -95,17 +95,26 @@ async function main() {
       await client.ensureDir('backend/dist');
       await client.uploadFromDir(path.join(rootDir, 'backend', 'dist'));
       await client.cd('/backend');
-      await client.uploadFrom(path.join(rootDir, 'backend', 'index.js'), 'index.js');
-      await client.uploadFrom(path.join(rootDir, 'backend', 'app.js'), 'app.js');
+      if (fs.existsSync(path.join(rootDir, 'backend', 'index.js'))) {
+        await client.uploadFrom(path.join(rootDir, 'backend', 'index.js'), 'index.js');
+      }
+      if (fs.existsSync(path.join(rootDir, 'backend', 'app.js'))) {
+        await client.uploadFrom(path.join(rootDir, 'backend', 'app.js'), 'app.js');
+      }
       await client.uploadFrom(path.join(rootDir, 'backend', 'prisma', 'schema.prisma'), 'prisma/schema.prisma');
       
-      const remoteEnv = `PORT=30002
+      const remoteEnv = `PORT=30009
 DATABASE_URL="postgresql://sbmoffic_dbuser:Metal%40%233579@localhost:5432/sbmoffic_signage?schema=public"
 JWT_SECRET="digital_signage_production_secret_key_2026"
 API_URL="https://api.sbmoffice.net"
 PRISMA_CLIENT_ENGINE_TYPE="library"
 MALLOC_ARENA_MAX=2
-UV_THREADPOOL_SIZE=2
+UV_THREADPOOL_SIZE=1
+TOKIO_WORKER_THREADS=1
+RAYON_NUM_THREADS=1
+GOMAXPROCS=1
+SKIP_S3_STARTUP_SETUP="true"
+WORKER_HMAC_SECRET="ds_wrk_dde26ace0114eb0d249324b4e2970eae885b31d90213b5cc6ff3134d40097569"
 
 # Domain Email (Active & Local)
 SMTP_HOST="mail.sbmoffice.net"
@@ -126,65 +135,27 @@ S3_SECRET_ACCESS_KEY="MinioVault#edc376e29ae4fcd3ba22fb2f61ca9387"
 S3_BUCKET_NAME="digital-signage-media"
 S3_FORCE_PATH_STYLE="true"
 
-`;
+`.replace(/\r\n/g, '\n');
       const stream = require('stream');
       await client.uploadFrom(stream.Readable.from(Buffer.from(remoteEnv)), '.env');
 
-      const startSh = `#!/bin/bash
-cd /home/sbmoffic/backend
-export PATH=/home/sbmoffic/bin:$PATH
-export PORT=30002
-export NODE_ENV=production
-export DATABASE_URL="postgresql://sbmoffic_dbuser:Metal%40%233579@localhost:5432/sbmoffic_signage?schema=public"
-export JWT_SECRET="digital_signage_production_secret_key_2026"
-export API_URL="https://api.sbmoffice.net"
-export PRISMA_CLIENT_ENGINE_TYPE="library"
-export MALLOC_ARENA_MAX=2
-export UV_THREADPOOL_SIZE=2
-export S3_ENDPOINT="http://202.74.241.50:8888"
-export S3_PUBLIC_ENDPOINT="http://202.74.241.50:8888"
-export S3_REGION="us-east-1"
-export S3_ACCESS_KEY_ID="storeadmin"
-export S3_SECRET_ACCESS_KEY="MinioVault#edc376e29ae4fcd3ba22fb2f61ca9387"
-export S3_BUCKET_NAME="digital-signage-media"
-export S3_FORCE_PATH_STYLE="true"
-
-NODE_BIN=$(which node 2>/dev/null || echo "/usr/local/apps/nodejs20/bin/node")
-exec $NODE_BIN --max-old-space-size=256 dist/index.js >> /home/sbmoffic/backend/app.log 2>&1
-`;
-      await client.uploadFrom(stream.Readable.from(Buffer.from(startSh)), 'start.sh');
-      
       console.log('✅ Backend code & environment updated! (https://api.sbmoffice.net)');
 
-      // Restart backend Node.js process cleanly on port 30002
+      // Trigger Phusion Passenger graceful reload via /backend/tmp/restart.txt
       try {
-        const restartPhp = `<?php
-header("Content-Type: text/plain");
-// Kill old process
-exec("pkill -9 -f 'node.*dist/index.js' 2>/dev/null");
-sleep(1);
-// Launch using standalone node binary
-exec("/bin/bash /home/sbmoffic/backend/start.sh > /dev/null 2>&1 &");
-sleep(2);
-
-// Check port 30002
-$fp = @fsockopen("127.0.0.1", 30002, $e, $s, 2);
-if ($fp) {
-  fclose($fp);
-  echo "BACKEND_ACTIVE_ON_PORT_30002";
-} else {
-  echo "BACKEND_STARTING";
-}
-?>`;
-        await client.uploadFrom(stream.Readable.from(Buffer.from(restartPhp)), '/public_html/api/restart_backend.php');
-        const res = await fetch('https://api.sbmoffice.net/restart_backend.php').catch(() => null);
-        if (res) {
-          const text = await res.text();
-          console.log('🔄 Process restart status: ' + text.trim());
-        }
-        await client.remove('/public_html/api/restart_backend.php').catch(() => null);
+        await client.ensureDir('/backend/tmp');
+        await client.uploadFrom(
+          stream.Readable.from(Buffer.from(new Date().toISOString() + '\n')),
+          '/backend/tmp/restart.txt'
+        );
+        const res = await fetch('https://api.sbmoffice.net/health').catch((err) => ({
+          status: 0,
+          text: async () => err.message,
+        }));
+        const text = await res.text();
+        console.log(`🔄 Passenger reload status (HTTP ${res.status}): ${text.trim()}`);
       } catch (e) {
-        console.log('ℹ️ Note: automated process restart:', e.message);
+        console.log('ℹ️ Note: automated Passenger reload:', e.message);
       }
     }
 
