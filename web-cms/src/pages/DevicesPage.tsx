@@ -189,7 +189,7 @@ export default function DevicesPage() {
         </div>
         <div className="flex items-center gap-3">
           <a
-            href="https://tv.sbmoffice.net/MPL-Dash-TV.apk"
+            href="/tv/MPL-Dash-TV.apk"
             target="_blank"
             rel="noopener noreferrer"
             download="MPL-Dash-TV.apk"
@@ -410,12 +410,12 @@ export default function DevicesPage() {
             <p className="mb-1">
               <span className="text-text-prime font-bold">Player URL:</span>{' '}
               <a 
-                href={window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : 'https://tv.sbmoffice.net'} 
+                href={window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : `${window.location.origin}/tv/`} 
                 target="_blank" 
                 rel="noreferrer"
                 className="text-cyan font-data underline hover:text-cyan/80"
               >
-                {window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : 'https://tv.sbmoffice.net'}
+                {window.location.hostname.includes('localhost') ? `http://${window.location.hostname}:3002` : `${window.location.origin}/tv/`}
               </a>
             </p>
           </div>

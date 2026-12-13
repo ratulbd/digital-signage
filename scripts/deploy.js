@@ -104,7 +104,7 @@ async function main() {
       await client.uploadFrom(path.join(rootDir, 'backend', 'prisma', 'schema.prisma'), 'prisma/schema.prisma');
       
       const remoteEnv = `PORT=30009
-DATABASE_URL="postgresql://sbmoffic_dbuser:Metal%40%233579@localhost:5432/sbmoffic_signage?schema=public"
+DATABASE_URL="postgresql://sbmoffic_dbuser:Metal%40%233579@127.0.0.1:5432/sbmoffic_signage?schema=public&connection_limit=5&pool_timeout=20"
 JWT_SECRET="digital_signage_production_secret_key_2026"
 API_URL="https://api.sbmoffice.net"
 PRISMA_CLIENT_ENGINE_TYPE="library"

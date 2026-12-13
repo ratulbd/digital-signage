@@ -406,9 +406,11 @@ router.get('/stream/*', (req, res) => {
   const cleanKey = String(rawKey).replace(/^\/+/, '')
 
   const activeTunnel = getTunnelUrl()
-  const targetUrl = activeTunnel
-    ? `${activeTunnel}/${S3_BUCKET_NAME}/${cleanKey}`
-    : `http://202.74.241.50:8888/${S3_BUCKET_NAME}/${cleanKey}`
+  const targetUrl = process.env.S3_DIRECT_LOCAL === 'true'
+    ? `${(process.env.S3_ENDPOINT || 'http://svc-store:9000').replace(/\/+$/, '')}/${S3_BUCKET_NAME}/${cleanKey}`
+    : activeTunnel
+      ? `${activeTunnel}/${S3_BUCKET_NAME}/${cleanKey}`
+      : `http://202.74.241.50:8888/${S3_BUCKET_NAME}/${cleanKey}`
   
   const headers: Record<string, string> = {}
   if (req.headers.range) {

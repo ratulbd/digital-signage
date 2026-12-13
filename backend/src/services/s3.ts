@@ -39,6 +39,10 @@ if (!activeTunnelUrl && process.env.S3_TUNNEL_URL && process.env.S3_TUNNEL_URL.s
 }
 
 export function setTunnelUrl(url: string | null) {
+  if (process.env.S3_DIRECT_LOCAL === 'true') {
+    activeTunnelUrl = null
+    return
+  }
   activeTunnelUrl = url ? url.replace(/\/+$/, '') : null
   console.log('[S3] Updated active HTTPS tunnel URL:', activeTunnelUrl)
   if (activeTunnelUrl) {
@@ -51,6 +55,7 @@ export function setTunnelUrl(url: string | null) {
 }
 
 export function getTunnelUrl(): string | null {
+  if (process.env.S3_DIRECT_LOCAL === 'true') return null
   return activeTunnelUrl
 }
 
@@ -98,7 +103,7 @@ export async function uploadToS3(
   buffer: Buffer,
   contentType: string
 ): Promise<string> {
-  const client = getPresignClient() || s3Client
+  const client = s3Client
   if (!client) throw new Error('S3 is not configured')
   await client.send(
     new PutObjectCommand({
@@ -118,7 +123,7 @@ export async function uploadStreamToS3(
   contentLength?: number,
   contentType = 'application/octet-stream'
 ): Promise<string> {
-  const client = getPresignClient() || s3Client
+  const client = s3Client
   if (!client) throw new Error('S3 is not configured')
   await client.send(
     new PutObjectCommand({
@@ -187,6 +192,11 @@ export function getPublicFileUrl(key: string, req?: any): string {
   let cleanKey = key.replace(/^\/+/, '')
   if (cleanKey.includes('/digital-signage-media/')) {
     cleanKey = cleanKey.split('/digital-signage-media/')[1]
+  }
+
+  if (process.env.S3_DIRECT_LOCAL === 'true') {
+    const base = (process.env.S3_PUBLIC_ENDPOINT || publicEndpoint || endpoint).replace(/\/+$/, '')
+    return `${base}/${S3_BUCKET_NAME}/${cleanKey}`
   }
 
   // Devices (Android TV): use direct VM MinIO endpoint or tunnel

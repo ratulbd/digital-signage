@@ -17,10 +17,10 @@
 ## 2. Repository Module Responsibilities
 - **`backend/src/middleware/auth.ts`:** JWT verification (`authMiddleware`, `deviceAuthMiddleware`) and hierarchical role guards (`requireCentralAdmin`, `requireCompanyAdmin`, `requireCircleAdmin`, `requireAnyAdmin`).
 - **`backend/src/types/index.ts`:** Defines `rolePowerLevel` (`CENTRAL_ADMIN: 4`, `COMPANY_ADMIN: 3`, `CIRCLE_ADMIN: 2`, `SUBCENTER_ADMIN: 1`).
-- **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly to the Linux VM (`202.74.241.50`) with zero media storage on Hostever disk. Uses **Adaptive Dual-Channel Delivery**:
-  - **TV Endpoints (`/api/devices/:id/schedule`):** Resolves direct to `http://202.74.241.50:8888/digital-signage-media/uploads/...` for local wire speed, zero latency, and internal branch network reliability.
-  - **Web CMS Endpoints (`https://dash.sbmoffice.net`):** Resolves permanently to direct backend proxy stream (`https://api.sbmoffice.net/api/media/stream/:key`), and uploads stream in-memory via `https://api.sbmoffice.net/api/media/upload-direct/:key` straight into the Linux VM MinIO vault (`sys-runtime-svc-store-1`) with zero disk buffering on Hostever NVMe. Ephemeral 24h quick tunnels (`trycloudflare.com`) are permanently deprecated.
-  - External cloud gateways (such as Storj) are strictly forbidden to ensure zero data leakage and 100% LUKS2 encrypted storage on the Linux VM. Hostever NVMe disk is preserved exclusively for PostgreSQL and application code.
+- **`backend/src/services/s3.ts`:** Handles MinIO object storage connection strictly inside the Linux VM (`202.74.241.50:8888`) with LUKS2 encrypted storage (`sys-runtime-svc-store-1`):
+  - **VM Direct-Local Mode (`S3_DIRECT_LOCAL=true`, active Option B topology):** Both Web CMS (`http://202.74.241.50:8888/`) and Android TV devices resolve media directly to `http://202.74.241.50:8888/digital-signage-media/uploads/...` (same-origin HTTP proxied by `svc-web` NGINX directly to `svc-store:9000`), while `uploadToS3`, `uploadStreamToS3`, and `GET /api/media/stream/*` communicate over the internal Docker bridge (`http://svc-store:9000`), and ephemeral Cloudflare tunnels are disabled (`getTunnelUrl()` returns `null`).
+  - **Legacy Hostever Mode (`S3_DIRECT_LOCAL` unset):** TV endpoints resolve direct to `http://202.74.241.50:8888/digital-signage-media/uploads/...` while HTTPS Web CMS uses `GET /api/media/stream/:key` and `PUT /api/media/upload-direct/:key`.
+  - External cloud gateways (such as Storj) remain permanently disabled.
 - **`backend/src/services/audit.ts`:** Central `logAction` helper invoked across 17+ route handlers to persist administrative mutations in `AuditLog`.
 - **`android-tv-native/.../PlayerActivity.kt`:** Native playback engine managing `playCurrent`, `connectSocket`, `loadSchedule`, `updateActiveSchedule`, `reportPlayback`, and OTA APK self-update (`checkForUpdate`).
 
