@@ -538,7 +538,7 @@ export default function AnalyticsPage() {
       </AnimatePresence>
 
       {/* Header */}
-      <motion.div variants={itemVariants} className="aether-header !mb-1">
+      <motion.div variants={itemVariants} className="aether-header !mb-1 relative z-30">
         <div>
           <h2 className="aether-header-title">Analytics</h2>
           <p className="aether-header-sub">
@@ -702,7 +702,7 @@ export default function AnalyticsPage() {
                 onChange={(e) => setEndDate(e.target.value)}
               />
             </div>
-            <button type="submit" disabled={isFiltering} className="aether-btn !py-2 !px-4 !text-[13px]">
+            <button type="submit" disabled={isFiltering} className="aether-btn !h-[38px] !py-0 !px-4 !text-[13px]">
               {isFiltering ? 'Updating...' : 'Apply Dates'}
             </button>
             <button
@@ -796,35 +796,39 @@ export default function AnalyticsPage() {
       {/* 4 Executive KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <KpiCard
-          label="Total Running Hours (RH)"
+          label="Total Runtime"
           value={`${(summary?.totalRunningHours ?? 0).toFixed(1)}h`}
-          sub={`${formatHoursReadable(summary?.totalRunningHours)} · ${activeDaysCount} active day${activeDaysCount !== 1 ? 's' : ''} · avg ${formatHoursReadable(avgDailyHrs)}/day`}
+          unit={formatHoursReadable(summary?.totalRunningHours)}
+          sub={`${activeDaysCount} active day${activeDaysCount !== 1 ? 's' : ''} · ${formatHoursReadable(avgDailyHrs)}/day avg`}
           icon="schedule"
-          accent="border-l-[3px] border-l-[#4f46e5]"
+          accentBar="bg-indigo-500"
           iconTone="bg-indigo-500/10 text-indigo-600"
         />
         <KpiCard
           label="Today RH (BST)"
           value={`${(summary?.todayRunningHours ?? 0).toFixed(1)}h`}
-          sub={`${formatHoursReadable(summary?.todayRunningHours)} active on ${formatDate(report?.range.todayDate)}`}
+          unit={formatHoursReadable(summary?.todayRunningHours)}
+          sub={`${formatDate(report?.range.todayDate)} · Asia/Dhaka`}
           icon="today"
-          accent="border-l-[3px] border-l-[#10b981]"
+          accentBar="bg-emerald-500"
           iconTone="bg-emerald-500/10 text-emerald-600"
         />
         <KpiCard
           label="Display Fleet"
           value={`${summary?.onlineDevices ?? 0} / ${summary?.totalDevices ?? 0}`}
-          sub={`${activeDevicesInRange} active display${activeDevicesInRange !== 1 ? 's' : ''} in selected period`}
+          unit="online"
+          sub={`${activeDevicesInRange} of ${summary?.totalDevices ?? 0} active in period`}
           icon="tv"
-          accent="border-l-[3px] border-l-[#3b82f6]"
+          accentBar="bg-blue-500"
           iconTone="bg-blue-500/10 text-blue-600"
         />
         <KpiCard
-          label="Sessions & Playback"
-          value={`${summary?.totalSessions ?? 0} sessions`}
-          sub={`${summary?.totalPlays ?? 0} plays (${formatHoursReadable(summary?.totalPlayTimeHours)}) · ${summary?.uniqueContents ?? 0} contents`}
+          label="Sessions & Plays"
+          value={`${summary?.totalSessions ?? 0}`}
+          unit="cycles"
+          sub={`${summary?.totalPlays ?? 0} plays (${formatHoursReadable(summary?.totalPlayTimeHours)}) · ${summary?.uniqueContents ?? 0} assets`}
           icon="play_circle"
-          accent="border-l-[3px] border-l-[#f59e0b]"
+          accentBar="bg-amber-500"
           iconTone="bg-amber-500/10 text-amber-600"
         />
       </div>
@@ -837,15 +841,15 @@ export default function AnalyticsPage() {
           className="aether-card !p-5 xl:col-span-7 flex flex-col hover:!transform-none hover:!border-edge hover:!shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3 pb-3 border-b border-edge">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 flex items-center justify-center">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 flex items-center justify-center shrink-0">
                 <Icon name="bar_chart" className="text-lg" />
               </div>
-              <div>
+              <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-text-prime">
                   {isHourlyMode ? 'Hourly Display Runtime (BST)' : 'Daily Running Hours (RH)'}
                 </h3>
-                <p className="text-xs text-text-dim">
+                <p className="text-xs text-text-dim truncate">
                   {hoveredBar
                     ? `${hoveredBar.title}: ${hoveredBar.displayValue} (${hoveredBar.subMetric})`
                     : peakBar.value > 0
@@ -855,7 +859,7 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 text-[11px] font-data text-text-dim">
+            <div className="flex items-center gap-3 text-[11px] font-data text-text-dim shrink-0">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#4f46e5]" /> Runtime
               </span>
@@ -1044,7 +1048,9 @@ export default function AnalyticsPage() {
                     <div className="h-1.5 w-full bg-plate rounded-full overflow-hidden mb-1.5">
                       <div
                         style={{ width: `${dev.runningHours > 0 ? Math.max(barPct, 4) : 0}%` }}
-                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500"
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          dev.isOnline ? 'bg-emerald-500' : 'bg-indigo-500'
+                        }`}
                       />
                     </div>
                     <div className="flex items-center justify-between text-[11px] font-data text-text-dim">
@@ -1065,7 +1071,7 @@ export default function AnalyticsPage() {
 
       {/* 4-Tab Detailed Explorer */}
       <motion.div variants={itemVariants} className="space-y-4">
-        <div className="aether-tabs flex-wrap">
+        <div className="aether-tabs !inline-flex max-w-full flex-wrap">
           {(
             [
               { id: 'devices', label: `Device Play Time (${report?.deviceBreakdown.length ?? 0})`, icon: 'tv' },
@@ -1430,35 +1436,48 @@ function FilterChip({ label, onClear }: { label: string; onClear: () => void }) 
 function KpiCard({
   label,
   value,
+  unit,
   sub,
   icon,
-  accent,
+  accentBar,
   iconTone,
 }: {
   label: string;
   value: string;
+  unit?: string;
   sub: string;
   icon: string;
-  accent: string;
+  accentBar: string;
   iconTone: string;
 }) {
   return (
     <motion.div
       variants={itemVariants}
-      className={`aether-card !p-4 ${accent} flex items-start justify-between gap-3 hover:!transform-none hover:!border-edge`}
+      className="aether-card !p-4 flex flex-col justify-between gap-2.5 hover:!transform-none hover:!border-edge hover:!shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
     >
-      <div className="min-w-0">
-        <span className="text-[11px] font-data font-medium uppercase tracking-wider text-text-dim block mb-1 whitespace-nowrap">
+      <div className={`absolute top-0 inset-x-0 h-[3px] ${accentBar}`} />
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <span className="text-[11px] font-data font-semibold uppercase tracking-wider text-text-dim min-w-0 truncate">
           {label}
         </span>
-        <div className="text-2xl font-bold font-data text-text-prime leading-tight">{value}</div>
-        <span className="text-xs font-data text-text-dim mt-1.5 block truncate" title={sub}>
-          {sub}
+        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${iconTone}`}>
+          <Icon name={icon} className="text-base" />
+        </div>
+      </div>
+
+      <div className="flex items-baseline gap-2 min-w-0">
+        <span className="text-2xl font-bold font-data text-text-prime leading-none tabular-nums">
+          {value}
         </span>
+        {unit && (
+          <span className="text-xs font-data font-medium text-text-dim truncate">{unit}</span>
+        )}
       </div>
-      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${iconTone}`}>
-        <Icon name={icon} className="text-lg" />
-      </div>
+
+      <span className="text-xs font-data text-text-dim leading-snug" title={sub}>
+        {sub}
+      </span>
     </motion.div>
   );
 }
