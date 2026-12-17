@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Select } from '../components/Select';
+import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { Icon } from '../components/Icon';
 import { formatDate, formatDateTime12h, formatHoursReadable } from '../utils/format';
+import { exportAnalyticsExcel, exportAnalyticsPdf } from '../utils/analyticsReport';
 import type { Device, ReportData } from '../types';
 
 type AnalyticsTab = 'devices' | 'history' | 'playback' | 'content';
@@ -57,6 +59,7 @@ function tierShortLabel(tier: string): string {
 }
 
 export default function AnalyticsPage() {
+  const { user } = useAuth();
   const [report, setReport] = useState<ReportData | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [startDate, setStartDate] = useState('');
@@ -69,7 +72,28 @@ export default function AnalyticsPage() {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isFiltering, setIsFiltering] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'excel' | 'pdf' | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   const fetchReports = useCallback(
     async (opts?: {
@@ -389,6 +413,49 @@ export default function AnalyticsPage() {
     URL.revokeObjectURL(url);
   };
 
+  const buildReportMeta = () => {
+    const activeFilters: string[] = [];
+    if (selectedSubcenter) activeFilters.push(`Subcenter: ${selectedSubcenterLabel || selectedSubcenter}`);
+    if (selectedDevice) activeFilters.push(`Device: ${selectedDeviceLabel || selectedDevice}`);
+    if (selectedCategory) activeFilters.push(`Category: ${selectedCategoryLabel || selectedCategory}`);
+    return {
+      rangeLabel,
+      activeFilters,
+      generatedBy: user?.name || user?.email || 'Administrator',
+      userRole: user?.role,
+    };
+  };
+
+  const handleExportExcelReport = async () => {
+    if (!report || exportingFormat) return;
+    setExportMenuOpen(false);
+    setExportingFormat('excel');
+    setError('');
+    try {
+      await exportAnalyticsExcel(report, buildReportMeta());
+    } catch (err) {
+      console.error('Excel export failed:', err);
+      setError('Failed to generate Excel report');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleExportPdfReport = async () => {
+    if (!report || exportingFormat) return;
+    setExportMenuOpen(false);
+    setExportingFormat('pdf');
+    setError('');
+    try {
+      await exportAnalyticsPdf(report, buildReportMeta());
+    } catch (err) {
+      console.error('PDF export failed:', err);
+      setError('Failed to generate PDF report');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="flex h-[60vh] items-center justify-center">
@@ -488,15 +555,93 @@ export default function AnalyticsPage() {
               </span>
             </div>
           </div>
-          <button
-            onClick={handleExportCsv}
-            disabled={!canExport}
-            className="aether-btn disabled:opacity-50 disabled:pointer-events-none"
-            title="Export active tab data as CSV"
-          >
-            <Icon name="download" className="text-sm" />
-            Export CSV
-          </button>
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((prev) => !prev)}
+              disabled={!report || Boolean(exportingFormat)}
+              className="aether-btn disabled:opacity-50 disabled:pointer-events-none"
+              aria-expanded={exportMenuOpen}
+              aria-haspopup="menu"
+              title="Download comprehensive Excel, PDF, or CSV report"
+            >
+              {exportingFormat ? (
+                <>
+                  <span className="aether-spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white" />
+                  <span>{exportingFormat === 'excel' ? 'Exporting Excel...' : 'Exporting PDF...'}</span>
+                </>
+              ) : (
+                <>
+                  <Icon name="download" className="text-sm" />
+                  <span>Export Report</span>
+                  <Icon name="expand_more" className="text-base -mr-1" />
+                </>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {exportMenuOpen && (
+                <motion.div
+                  role="menu"
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute right-0 mt-2 w-72 rounded-xl bg-white border border-edge shadow-[0_14px_40px_rgba(15,23,42,0.14)] p-1.5 z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportExcelReport}
+                    className="w-full flex items-start gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-emerald-500/8 transition-colors"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-500/12 text-emerald-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Icon name="table_view" className="text-lg" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-text-prime">Excel Workbook (.xlsx)</div>
+                      <div className="text-[11px] text-text-dim leading-snug">
+                        6-sheet styled report · Summary, Insights, RH, ON/OFF &amp; Playback
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportPdfReport}
+                    className="w-full flex items-start gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-indigo-500/8 transition-colors"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-indigo-500/12 text-indigo-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Icon name="picture_as_pdf" className="text-lg" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-text-prime">Executive PDF (.pdf)</div>
+                      <div className="text-[11px] text-text-dim leading-snug">
+                        Print-ready brief · KPIs, vector charts, insights &amp; tables
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="my-1.5 border-t border-edge" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!canExport}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportCsv();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs text-text-dim hover:text-text-prime hover:bg-plate transition-colors disabled:opacity-40"
+                  >
+                    <Icon name="csv" className="text-base shrink-0" />
+                    <span>Quick CSV (Active Tab Only)</span>
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
       </motion.div>
 
