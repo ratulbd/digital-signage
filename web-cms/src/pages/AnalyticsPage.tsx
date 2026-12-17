@@ -519,7 +519,7 @@ export default function AnalyticsPage() {
   const barW = Math.max(6, Math.min(34, slotW * 0.62));
 
   return (
-    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-6">
+    <motion.div variants={containerVariants} initial="hidden" animate="show" className="flex flex-col gap-6">
       <AnimatePresence>
         {error && (
           <motion.div
@@ -538,7 +538,7 @@ export default function AnalyticsPage() {
       </AnimatePresence>
 
       {/* Header */}
-      <motion.div variants={itemVariants} className="aether-header !mb-0">
+      <motion.div variants={itemVariants} className="aether-header !mb-1">
         <div>
           <h2 className="aether-header-title">Analytics</h2>
           <p className="aether-header-sub">
