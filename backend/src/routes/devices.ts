@@ -6,6 +6,7 @@ import { AuthRequest, ROLES, TIERS } from '../types'
 import { redis, generatePairingCode } from '../services/redis'
 import { logAction } from '../services/audit'
 import { isS3Enabled, getPublicFileUrl, resolveMediaUrl, fileExistsInS3, resolvePublicUrl } from '../services/s3'
+import { recordPlaybackEvent } from '../services/playback'
 import path from 'path'
 import fs from 'fs'
 
@@ -522,28 +523,17 @@ router.post('/:id/playback', deviceAuthMiddleware, async (req: AuthRequest, res)
       return res.status(400).json({ error: 'mediaId and event required' })
     }
 
-    if (event === 'started') {
-      await prisma.playbackLog.create({
-        data: {
-          deviceId: id,
-          mediaId,
-          tier: tier || TIERS.TIER_3,
-          startedAt: new Date(),
-          completed: false,
-        },
-      })
-    } else if (event === 'ended') {
-      const log = await prisma.playbackLog.findFirst({
-        where: { deviceId: id, mediaId },
-        orderBy: { startedAt: 'desc' },
-      })
-      if (log) {
-        await prisma.playbackLog.update({
-          where: { id: log.id },
-          data: { endedAt: new Date(), completed: completed ?? true },
-        })
-      }
+    if (event !== 'started' && event !== 'ended') {
+      return res.status(400).json({ error: 'event must be started or ended' })
     }
+
+    await recordPlaybackEvent({
+      deviceId: id,
+      mediaId,
+      event,
+      tier,
+      completed,
+    })
 
     res.json({ message: 'Playback event recorded' })
   } catch (err: any) {

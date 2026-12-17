@@ -95,8 +95,13 @@ export default function SchedulesPage() {
       api.get('/schedules').then((res) => setSchedules(res.data)),
       api.get('/media').then((res) => {
         const data = res.data;
-        if (data.own && data.public) setMedia([...data.own, ...data.public]);
-        else setMedia(Array.isArray(data) ? data : []);
+        if (data.own && data.public) {
+          const merged = new Map<string, MediaItem>();
+          [...data.own, ...data.public].forEach((item: MediaItem) => merged.set(item.id, item));
+          setMedia(Array.from(merged.values()));
+        } else {
+          setMedia(Array.isArray(data) ? data : []);
+        }
       }),
       api.get('/devices').then((res) => setDevices(res.data)),
     ])

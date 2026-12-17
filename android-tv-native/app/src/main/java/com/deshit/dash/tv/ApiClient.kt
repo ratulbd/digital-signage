@@ -272,7 +272,7 @@ object ApiClient {
     }
 
     suspend fun reportPlayback(deviceId: String, token: String, mediaId: String, event: String, completed: Boolean) = withContext(Dispatchers.IO) {
-        val body = "{\"mediaId\":\"$mediaId\",\"tier\":3,\"event\":\"$event\",\"completed\":$completed,\"timestamp\":\"${nowIso()}\"}"
+        val body = "{\"mediaId\":\"$mediaId\",\"tier\":\"TIER_3\",\"event\":\"$event\",\"completed\":$completed,\"timestamp\":\"${nowIso()}\"}"
         val req = Request.Builder()
             .url("$baseUrl/devices/$deviceId/playback")
             .header("Authorization", "Bearer $token")

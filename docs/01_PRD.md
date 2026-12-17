@@ -22,7 +22,7 @@ Enterprise organizations with multi-tier geographic operations (**Company → Ci
 ---
 
 ## 3. MVP User Stories & Acceptance Criteria
-- **`US-01` (4-Tier Hierarchical Scoping):** Every user, media item, schedule, and device belongs to a strict `Company → Circle → Subcenter` hierarchy; queries enforce `rolePowerLevel` scoping automatically.
+- **`US-01` (4-Tier Hierarchical Scoping & Global Public Content):** Every user, schedule, and device belongs to a strict `Company → Circle → Subcenter` hierarchy; queries enforce `rolePowerLevel` scoping automatically. Media items marked `isPublic = true` are viewable and schedulable by all authenticated users across the system, while deletion remains restricted to the owning hierarchy (`companyId`/`circleId`/`uploadedBy`) or `CENTRAL_ADMIN`.
 - **`US-02` (Secure 6-Digit Device Pairing):** Display terminals generate a 6-digit pairing code; once confirmed in the CMS, the display receives a persistent Device JWT and marks `pairedAt`.
 - **`US-03` (Multi-Backend Media Ingestion & TV Optimization):** Supports local disk, S3/MinIO presigned/multipart uploads, and Google Drive integration, plus 720p H.264 TV-optimized transcoding (`tvUrl`) and AI-generated narrative slide decks (`generatedImages`, `keyPoints`).
 - **`US-04` (3-Tier Priority Scheduling & Instant Override):** TV players evaluate schedules in strict priority (`TIER_1 > TIER_2 > TIER_3`), supporting date ranges, daily time windows (`HH:mm`), and instant `<100ms` Socket.io `PLAY_OVERRIDE` interruption.

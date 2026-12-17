@@ -583,7 +583,9 @@ export default function MediaPage() {
       <motion.div variants={itemVariants} className="aether-header">
         <div>
           <h2 className="aether-header-title">Media</h2>
-          <p className="aether-header-sub">{ownMedia.length + publicMedia.length} file{ownMedia.length + publicMedia.length !== 1 ? 's' : ''}</p>
+          <p className="aether-header-sub">
+            {new Set([...ownMedia.map(m => m.id), ...publicMedia.map(m => m.id)]).size} file{new Set([...ownMedia.map(m => m.id), ...publicMedia.map(m => m.id)]).size !== 1 ? 's' : ''}
+          </p>
         </div>
         <div className="flex items-center gap-3">
           {canManageCategories && (
@@ -632,7 +634,7 @@ export default function MediaPage() {
             onClick={() => setActiveTab(tab)}
             className={`aether-tab ${activeTab === tab ? 'aether-tab-active' : ''}`}
           >
-            {tab === 'own' ? 'My Media' : 'Public Media'}
+            {tab === 'own' ? `My Media (${ownMedia.length})` : `Public Media (${publicMedia.length})`}
           </button>
         ))}
       </motion.div>
@@ -691,15 +693,28 @@ export default function MediaPage() {
                     </span>
                   )}
                 </div>
-                <div className="flex items-center justify-between mt-auto pt-1">
+                <div className="flex items-center justify-between mt-auto pt-1 gap-2">
                   <span className="text-xs font-data text-text-dim">{formatFileSize(item.size)}</span>
-                  {canPublish && activeTab === 'own' && (
-                    <button
-                      onClick={() => handlePublish(item, !item.isPublic)}
-                      className={`text-xs font-data font-medium uppercase tracking-wider px-1.5 py-0.5 rounded border ${item.isPublic ? 'border-cyan text-cyan bg-cyan/5' : 'border-edge text-text-dim hover:text-text-prime'}`}
-                    >
-                      {item.isPublic ? 'Public' : 'Private'}
-                    </button>
+                  {activeTab === 'public' ? (
+                    <div className="flex items-center gap-1 min-w-0">
+                      {item.company?.name && (
+                        <span className="text-[10px] font-data px-1.5 py-0.5 rounded bg-plate text-text-dim border border-edge truncate max-w-[110px]" title={item.company.name}>
+                          {item.company.name}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-data font-medium uppercase tracking-wider px-1.5 py-0.5 rounded border border-cyan/30 text-cyan bg-cyan/5 shrink-0">
+                        Public
+                      </span>
+                    </div>
+                  ) : (
+                    canPublish && (
+                      <button
+                        onClick={() => handlePublish(item, !item.isPublic)}
+                        className={`text-xs font-data font-medium uppercase tracking-wider px-1.5 py-0.5 rounded border ${item.isPublic ? 'border-cyan text-cyan bg-cyan/5' : 'border-edge text-text-dim hover:text-text-prime'}`}
+                      >
+                        {item.isPublic ? 'Public' : 'Private'}
+                      </button>
+                    )
                   )}
                 </div>
               </div>

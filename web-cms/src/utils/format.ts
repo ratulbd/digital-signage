@@ -69,3 +69,13 @@ export function formatDurationSeconds(seconds?: number | null): string {
   const s = Math.floor(seconds % 60);
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
+
+export function formatHoursReadable(hours?: number | null): string {
+  if (hours == null || isNaN(hours) || hours <= 0) return '0m';
+  const totalMins = Math.round(hours * 60);
+  if (totalMins <= 0) return '<1m';
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h === 0) return `${m}m`;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}

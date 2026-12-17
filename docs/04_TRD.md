@@ -29,8 +29,9 @@
 ## 3. Core API & Socket Contracts
 - **Auth:** `POST /api/auth/login`, `GET /api/auth/me`, verification & password update endpoints.
 - **Hierarchy:** `/api/companies`, `/api/circles`, `/api/subcenters`, `/api/users`.
-- **Media:** `GET /api/media`, `PUT /api/media/upload-direct/*` (in-memory streaming direct upload to MinIO vault), `GET /api/media/stream/*` (HTTP 206 partial content proxy stream), `POST /api/media/upload`, `POST /api/media/presign`, `POST /api/media/confirm-upload`, `POST /api/media/multipart/init`, `POST /api/media/multipart/complete`, `POST /api/media/:id/publish`, `DELETE /api/media/:id` (plus `POST /api/media/:id/delete` for cPanel WAF compatibility).
-- **Devices & Pairing:** `GET /api/devices`, `POST /api/devices/register`, `GET /api/devices/:id/schedule`, `POST /api/devices/:id/heartbeat`, `POST /api/devices/:id/playback`.
+- **Media:** `GET /api/media` (returns scoped `own` + system-wide `isPublic: true` `public` library with company attribution), `PUT /api/media/upload-direct/*` (in-memory streaming direct upload to MinIO vault), `GET /api/media/stream/*` (HTTP 206 partial content proxy stream), `POST /api/media/upload`, `POST /api/media/presign`, `POST /api/media/confirm-upload`, `POST /api/media/multipart/init`, `POST /api/media/multipart/complete`, `POST /api/media/:id/publish`, `DELETE /api/media/:id` (plus `POST /api/media/:id/delete` for cPanel WAF compatibility; deletion restricted to owning hierarchy or `CENTRAL_ADMIN`).
+- **Devices & Pairing:** `GET /api/devices`, `POST /api/devices/register`, `GET /api/devices/:id/schedule`, `POST /api/devices/:id/heartbeat`, `POST /api/devices/:id/playback` (shared `recordPlaybackEvent` with `normalizeTier` accepting both numeric `1`/`2`/`3` from legacy APKs and `TIER_1`–`TIER_3`).
+- **Analytics & Telemetry:** `GET /api/analytics/dashboard`, `GET /api/analytics/reports` (BST `Asia/Dhaka` inclusive windowing, heartbeat-reconstructed ON/OFF session history, Filtered/Today Running Hours, device-wise runtime/play-time breakdown, daily trend, content breakdown, and enriched playback logs with `contentName`, `categoryName`, and `contentTypeName`), `GET /api/analytics/device/:id`.
 - **Socket.io Events:**
   - *Client → Server:* `register`, `heartbeat`, `playback_started`, `playback_ended`.
   - *Server → Client:* `PLAY_OVERRIDE`, `RESUME_SCHEDULE`, `SYNC_CONTENT`.

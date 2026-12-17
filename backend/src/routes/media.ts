@@ -264,6 +264,7 @@ function detectMediaType(mimeType: string): string | null {
 
 const mediaInclude = {
   uploader: { select: { id: true, email: true, name: true, role: true } },
+  company: { select: { id: true, name: true } },
   category: { select: { id: true, name: true } },
   contentType: { select: { id: true, name: true } },
 }
@@ -1005,13 +1006,14 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
       return Promise.all(items.map(addUrl))
     }
 
+    const publicMedia = await prisma.media.findMany({
+      where: { isPublic: true },
+      include: mediaInclude,
+      orderBy: { createdAt: 'desc' },
+    })
+
     if (req.user?.role === ROLES.CENTRAL_ADMIN) {
       const own = await prisma.media.findMany({
-        include: mediaInclude,
-        orderBy: { createdAt: 'desc' },
-      })
-      const publicMedia = await prisma.media.findMany({
-        where: { isPublic: true },
         include: mediaInclude,
         orderBy: { createdAt: 'desc' },
       })
@@ -1024,14 +1026,6 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
         include: mediaInclude,
         orderBy: { createdAt: 'desc' },
       })
-      const publicMedia = await prisma.media.findMany({
-        where: {
-          companyId: req.user.companyId,
-          isPublic: true,
-        },
-        include: mediaInclude,
-        orderBy: { createdAt: 'desc' },
-      })
       return res.json({ own: await resolve(own), public: await resolve(publicMedia) })
     }
 
@@ -1041,48 +1035,15 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
         include: mediaInclude,
         orderBy: { createdAt: 'desc' },
       })
-      const publicFromCompany = await prisma.media.findMany({
-        where: {
-          companyId: req.user.companyId || undefined,
-          isPublic: true,
-          publishedBy: 'COMPANY',
-        },
-        include: mediaInclude,
-        orderBy: { createdAt: 'desc' },
-      })
       return res.json({
         own: await resolve(own),
-        public: await resolve(publicFromCompany),
+        public: await resolve(publicMedia),
       })
     }
 
     if (req.user?.role === ROLES.SUBCENTER_ADMIN) {
-      const userFull = await prisma.user.findUnique({
-        where: { id: req.user.id },
-        include: {
-          subcenter: { include: { circle: true } },
-          circle: true,
-        },
-      })
-      const circleId = req.user.circleId || userFull?.subcenter?.circleId
-      const companyId = req.user.companyId
-        || userFull?.circle?.companyId
-        || userFull?.subcenter?.circle?.companyId
-
       const own = await prisma.media.findMany({
         where: { uploadedBy: req.user.id },
-        include: mediaInclude,
-        orderBy: { createdAt: 'desc' },
-      })
-
-      const publicMedia = await prisma.media.findMany({
-        where: {
-          isPublic: true,
-          OR: [
-            { publishedBy: 'COMPANY', companyId: companyId || undefined },
-            { publishedBy: 'CIRCLE', circleId: circleId || undefined },
-          ],
-        },
         include: mediaInclude,
         orderBy: { createdAt: 'desc' },
       })
@@ -1119,6 +1080,7 @@ router.get('/categories', authMiddleware, async (req: AuthRequest, res) => {
         OR: [
           { companyId: null },
           { companyId: companyId || undefined },
+          { media: { some: { isPublic: true } } },
         ],
       },
       include: {
@@ -1198,6 +1160,7 @@ router.get('/categories/:id/types', authMiddleware, async (req: AuthRequest, res
         OR: [
           { companyId: null },
           { companyId: companyId || undefined },
+          { media: { some: { isPublic: true } } },
         ],
       },
       include: { _count: { select: { media: true } } },
@@ -1356,6 +1319,18 @@ const handleMediaDelete = async (req: AuthRequest, res: any) => {
       media.uploadedBy !== req.user.id
     ) {
       return res.status(403).json({ error: 'Forbidden' })
+    }
+    if (
+      req.user?.role === ROLES.CIRCLE_ADMIN &&
+      media.circleId !== req.user.circleId
+    ) {
+      return res.status(403).json({ error: 'Forbidden: cannot delete media outside your circle' })
+    }
+    if (
+      req.user?.role === ROLES.COMPANY_ADMIN &&
+      media.companyId !== req.user.companyId
+    ) {
+      return res.status(403).json({ error: 'Forbidden: cannot delete media outside your company' })
     }
 
     // Check for dependent schedules

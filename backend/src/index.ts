@@ -138,15 +138,27 @@ const HEARTBEAT_TIMEOUT_MS = 2 * 60 * 1000
 setInterval(async () => {
   try {
     const cutoff = new Date(Date.now() - HEARTBEAT_TIMEOUT_MS)
-    const result = await prisma.device.updateMany({
+    const timedOut = await prisma.device.findMany({
       where: {
         isOnline: true,
         lastHeartbeat: { lt: cutoff },
       },
-      data: { isOnline: false, socketId: null },
+      select: { id: true, lastHeartbeat: true },
     })
-    if (result.count > 0) {
-      console.log(`Auto-marked ${result.count} device(s) offline (heartbeat timeout)`)
+
+    if (timedOut.length > 0) {
+      await prisma.device.updateMany({
+        where: { id: { in: timedOut.map((d) => d.id) } },
+        data: { isOnline: false, socketId: null },
+      })
+      await prisma.deviceHeartbeat.createMany({
+        data: timedOut.map((d) => ({
+          deviceId: d.id,
+          timestamp: new Date(d.lastHeartbeat.getTime() + 60_000),
+          isOnline: false,
+        })),
+      })
+      console.log(`Auto-marked ${timedOut.length} device(s) offline (heartbeat timeout)`)
     }
   } catch {
     // ignore

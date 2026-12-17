@@ -80,6 +80,7 @@ export interface MediaItem {
   isPublic?: boolean;
   publishedBy?: string;
   companyId?: string | null;
+  company?: { id: string; name: string } | null;
   circleId?: string | null;
   categoryId?: string | null;
   category?: MediaCategory | null;
@@ -107,6 +108,7 @@ export interface Schedule {
   isActive: boolean;
   createdBy: string;
   companyId?: string | null;
+  company?: { id: string; name: string } | null;
   circleId?: string | null;
   createdAt: string;
 }
@@ -153,19 +155,114 @@ export interface AnalyticsData {
   }>;
 }
 
+export interface DailyTrendPoint {
+  date: string;
+  runningHours: number;
+  playTimeHours: number;
+  playCount: number;
+  activeDevices: number;
+}
+
+export interface DeviceBreakdownItem {
+  deviceId: string;
+  deviceName: string;
+  subcenterId: string;
+  subcenterName: string;
+  circleName: string;
+  companyName: string;
+  isOnline: boolean;
+  lastHeartbeat: string;
+  runningHours: number;
+  todayRunningHours: number;
+  playTimeHours: number;
+  playCount: number;
+  sessionsCount: number;
+  lastOnAt: string | null;
+  lastOffAt: string | null;
+  uptimePct: number;
+}
+
+export interface OnOffSession {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  subcenterName: string;
+  circleName: string;
+  onAt: string;
+  offAt: string | null;
+  durationHrs: number;
+  durationMinutes: number;
+  heartbeats: number;
+  status: 'Online' | 'Offline';
+}
+
+export interface ContentBreakdownItem {
+  mediaId: string;
+  contentName: string;
+  filename: string;
+  categoryName: string;
+  contentTypeName: string;
+  mediaType: string;
+  playCount: number;
+  totalDurationHrs: number;
+  uniqueDevices: number;
+  lastPlayedAt: string;
+}
+
 export interface ReportLog {
   id: string;
   date: string;
+  startedAt: string;
+  endedAt: string | null;
+  deviceId: string;
   deviceName: string;
   subcenterName: string;
+  circleName: string;
+  mediaId: string;
+  contentName: string;
+  filename: string;
   mediaName: string;
+  mediaType: string;
+  categoryName: string;
+  contentTypeName: string;
+  tier: string;
   durationHrs: number;
+  durationMinutes: number;
   status: string;
 }
 
+export interface ReportSummary {
+  totalRunningHours: number;
+  todayRunningHours: number;
+  totalPlayTimeHours: number;
+  todayPlayTimeHours: number;
+  totalPlays: number;
+  uniqueContents: number;
+  totalSessions: number;
+  totalDevices: number;
+  onlineDevices: number;
+  offlineDevices: number;
+  avgUptimePct: number;
+}
+
 export interface ReportData {
+  range: {
+    startDate: string | null;
+    endDate: string | null;
+    todayDate: string;
+    timezone: string;
+  };
+  summary: ReportSummary;
   totalHours: number;
+  dailyTrend: DailyTrendPoint[];
+  deviceBreakdown: DeviceBreakdownItem[];
+  onOffHistory: OnOffSession[];
+  contentBreakdown: ContentBreakdownItem[];
   logs: ReportLog[];
+  filters: {
+    subcenters: Array<{ id: string; name: string; circleName?: string }>;
+    categories: Array<{ id: string; name: string }>;
+  };
 }
 
 export interface PlaybackLog {

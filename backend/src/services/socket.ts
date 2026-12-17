@@ -2,6 +2,7 @@ import { Server as SocketIOServer } from 'socket.io'
 import { createAdapter } from '@socket.io/redis-adapter'
 import { Redis } from 'ioredis'
 import { prisma } from './prisma'
+import { recordPlaybackEvent } from './playback'
 import { socketConnectionsGauge, activeDevicesGauge } from './metrics'
 
 export let ioInstance: SocketIOServer | null = null
@@ -78,17 +79,14 @@ export function setupSocketHandlers(io: SocketIOServer) {
       }: {
         deviceId: string
         mediaId: string
-        tier: string
+        tier: string | number
       }) => {
         try {
-          await prisma.playbackLog.create({
-            data: {
-              deviceId,
-              mediaId,
-              tier,
-              startedAt: new Date(),
-              completed: false,
-            },
+          await recordPlaybackEvent({
+            deviceId,
+            mediaId,
+            event: 'started',
+            tier,
           })
         } catch (err) {
           console.error('Playback started error:', err)
@@ -108,20 +106,12 @@ export function setupSocketHandlers(io: SocketIOServer) {
         completed: boolean
       }) => {
         try {
-          const log = await prisma.playbackLog.findFirst({
-            where: { deviceId, mediaId },
-            orderBy: { startedAt: 'desc' },
+          await recordPlaybackEvent({
+            deviceId,
+            mediaId,
+            event: 'ended',
+            completed,
           })
-
-          if (log) {
-            await prisma.playbackLog.update({
-              where: { id: log.id },
-              data: {
-                endedAt: new Date(),
-                completed,
-              },
-            })
-          }
         } catch (err) {
           console.error('Playback ended error:', err)
         }
@@ -138,6 +128,13 @@ export function setupSocketHandlers(io: SocketIOServer) {
           await prisma.device.update({
             where: { id: device.id },
             data: { isOnline: false },
+          })
+          await prisma.deviceHeartbeat.create({
+            data: {
+              deviceId: device.id,
+              timestamp: new Date(),
+              isOnline: false,
+            },
           })
         }
         const count = await prisma.device.count({ where: { isOnline: true } })

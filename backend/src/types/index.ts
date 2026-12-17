@@ -46,3 +46,12 @@ export function rolePowerLevel(role: string): number {
     default: return 0
   }
 }
+
+/** Normalize numeric or string schedule tier values to canonical TIER_* strings. */
+export function normalizeTier(raw: unknown): string {
+  if (raw === 1 || raw === '1' || raw === TIERS.TIER_1) return TIERS.TIER_1
+  if (raw === 2 || raw === '2' || raw === TIERS.TIER_2) return TIERS.TIER_2
+  if (raw === 3 || raw === '3' || raw === TIERS.TIER_3) return TIERS.TIER_3
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim()
+  return TIERS.TIER_3
+}
