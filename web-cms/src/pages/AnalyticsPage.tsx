@@ -18,17 +18,25 @@ const containerVariants = {
 } as const;
 
 const itemVariants = {
-  hidden: { y: 12, opacity: 0 },
+  hidden: { y: 10, opacity: 0 },
   show: {
     y: 0,
     opacity: 1,
-    transition: { type: 'spring' as const, stiffness: 120, damping: 18 },
+    transition: { type: 'spring' as const, stiffness: 130, damping: 18 },
   },
 } as const;
 
 function getBSTDateStr(offsetDays = 0): string {
   const bstNow = new Date(Date.now() + 6 * 3600 * 1000 - offsetDays * 86400 * 1000);
   return bstNow.toISOString().slice(0, 10);
+}
+
+function formatShortDate(dateStr: string): string {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const m = months[parseInt(parts[1], 10) - 1] || parts[1];
+  return `${m} ${parseInt(parts[2], 10)}`;
 }
 
 function escapeCsv(val: unknown): string {
@@ -58,7 +66,7 @@ export default function AnalyticsPage() {
   const [selectedDevice, setSelectedDevice] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('devices');
-  const [hoveredDay, setHoveredDay] = useState<string | null>(null);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isFiltering, setIsFiltering] = useState(false);
   const [error, setError] = useState('');
@@ -87,6 +95,7 @@ export default function AnalyticsPage() {
       const query = params.toString();
       const res = await api.get('/analytics/reports' + (query ? `?${query}` : ''));
       setReport(res.data);
+      setHoveredIdx(null);
     },
     [startDate, endDate, selectedSubcenter, selectedDevice, selectedCategory]
   );
@@ -109,7 +118,19 @@ export default function AnalyticsPage() {
     loadInitial();
   }, []);
 
-  const handlePreset = async (preset: DatePreset) => {
+  const runWithFilterState = async (fn: () => Promise<void>, failMsg: string) => {
+    setIsFiltering(true);
+    setError('');
+    try {
+      await fn();
+    } catch {
+      setError(failMsg);
+    } finally {
+      setIsFiltering(false);
+    }
+  };
+
+  const handlePreset = (preset: DatePreset) => {
     let s = '';
     let e = '';
     if (preset === 'today') {
@@ -125,57 +146,48 @@ export default function AnalyticsPage() {
     setActivePreset(preset);
     setStartDate(s);
     setEndDate(e);
-    setIsFiltering(true);
-    try {
-      await fetchReports({ start: s, end: e });
-    } catch {
-      setError('Failed to apply date preset');
-    } finally {
-      setIsFiltering(false);
-    }
+    runWithFilterState(() => fetchReports({ start: s, end: e }), 'Failed to apply date preset');
   };
 
-  const handleFilterSubmit = async (e: React.FormEvent) => {
+  const handleFilterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setActivePreset(startDate || endDate ? null : 'all');
-    setIsFiltering(true);
-    try {
-      await fetchReports();
-    } catch {
-      setError('Filtering failed');
-    } finally {
-      setIsFiltering(false);
-    }
+    runWithFilterState(() => fetchReports(), 'Filtering failed');
   };
 
-  const handleQuickDeviceFilter = async (deviceId: string) => {
-    const next = selectedDevice === deviceId ? '' : deviceId;
-    setSelectedDevice(next);
-    setIsFiltering(true);
-    try {
-      await fetchReports({ device: next });
-    } catch {
-      setError('Failed to filter by device');
-    } finally {
-      setIsFiltering(false);
-    }
+  const handleSubcenterChange = (val: string) => {
+    setSelectedSubcenter(val);
+    setSelectedDevice('');
+    runWithFilterState(
+      () => fetchReports({ subcenter: val, device: '' }),
+      'Failed to filter by subcenter'
+    );
   };
 
-  const handleReset = async () => {
+  const handleDeviceChange = (val: string) => {
+    setSelectedDevice(val);
+    runWithFilterState(() => fetchReports({ device: val }), 'Failed to filter by device');
+  };
+
+  const handleCategoryChange = (val: string) => {
+    setSelectedCategory(val);
+    if (val && (activeTab === 'devices' || activeTab === 'history')) {
+      setActiveTab('playback');
+    }
+    runWithFilterState(() => fetchReports({ category: val }), 'Failed to filter by category');
+  };
+
+  const handleReset = () => {
     setStartDate('');
     setEndDate('');
     setActivePreset('all');
     setSelectedSubcenter('');
     setSelectedDevice('');
     setSelectedCategory('');
-    setIsFiltering(true);
-    try {
-      await fetchReports({ start: '', end: '', subcenter: '', device: '', category: '' });
-    } catch {
-      setError('Failed to reset filters');
-    } finally {
-      setIsFiltering(false);
-    }
+    runWithFilterState(
+      () => fetchReports({ start: '', end: '', subcenter: '', device: '', category: '' }),
+      'Failed to reset filters'
+    );
   };
 
   const subcenterOptions = useMemo(() => {
@@ -184,10 +196,13 @@ export default function AnalyticsPage() {
       { value: '', label: 'All Subcenters' },
       ...list.map((s) => ({
         value: s.id,
-        label: s.circleName ? `${s.name} (${s.circleName})` : s.name,
+        label: s.name,
+        sublabel: s.circleName,
       })),
     ];
   }, [report?.filters?.subcenters]);
+
+  const showSubcenterFilter = (report?.filters?.subcenters?.length ?? 0) > 1;
 
   const filteredDeviceOptions = useMemo(() => {
     const list = selectedSubcenter
@@ -195,19 +210,21 @@ export default function AnalyticsPage() {
       : devices;
     return [
       { value: '', label: 'All Devices' },
-      ...list.map((d) => ({ value: d.id, label: d.name })),
+      ...list.map((d) => ({
+        value: d.id,
+        label: d.name,
+        sublabel: d.subcenter?.name,
+      })),
     ];
   }, [devices, selectedSubcenter]);
 
   const categoryOptions = useMemo(() => {
     const list = report?.filters?.categories || [];
-    return [{ value: '', label: 'All Categories' }, ...list.map((c) => ({ value: c.id, label: c.name }))];
+    return [
+      { value: '', label: 'All Categories' },
+      ...list.map((c) => ({ value: c.id, label: c.name })),
+    ];
   }, [report?.filters?.categories]);
-
-  const maxTrendHours = useMemo(() => {
-    const maxVal = Math.max(...(report?.dailyTrend.map((d) => d.runningHours) || [0]), 1);
-    return Math.ceil(maxVal);
-  }, [report?.dailyTrend]);
 
   const maxDeviceHours = useMemo(() => {
     return Math.max(...(report?.deviceBreakdown.map((d) => d.runningHours) || [0]), 0.1);
@@ -221,8 +238,18 @@ export default function AnalyticsPage() {
       }
       return `${formatDate(report.range.startDate)} – ${formatDate(report.range.endDate)}`;
     }
-    return report?.range.startDate ? `From ${formatDate(report.range.startDate)}` : `Until ${formatDate(report?.range.endDate)}`;
+    return report?.range.startDate
+      ? `From ${formatDate(report.range.startDate)}`
+      : `Until ${formatDate(report?.range.endDate)}`;
   }, [report?.range]);
+
+  const hasActiveFilters = Boolean(
+    startDate || endDate || selectedSubcenter || selectedDevice || selectedCategory
+  );
+
+  const selectedSubcenterLabel = subcenterOptions.find((o) => o.value === selectedSubcenter)?.label;
+  const selectedDeviceLabel = devices.find((d) => d.id === selectedDevice)?.name;
+  const selectedCategoryLabel = categoryOptions.find((o) => o.value === selectedCategory)?.label;
 
   const canExport = useMemo(() => {
     if (!report) return false;
@@ -240,7 +267,22 @@ export default function AnalyticsPage() {
 
     if (activeTab === 'devices') {
       filenamePrefix = 'device-runtime';
-      headers = ['Device', 'Subcenter', 'Circle', 'Company', 'Status', 'Today RH (hrs)', 'Filtered RH (hrs)', 'Uptime %', 'Play Time (hrs)', 'Total Plays', 'ON/OFF Cycles', 'Last ON', 'Last OFF'];
+      headers = [
+        'Device',
+        'Subcenter',
+        'Circle',
+        'Company',
+        'Status',
+        'Today RH (hrs)',
+        'Filtered RH (hrs)',
+        'Active Days',
+        'Avg Daily RH (hrs)',
+        'Play Time (hrs)',
+        'Total Plays',
+        'ON/OFF Cycles',
+        'Last ON',
+        'Last OFF',
+      ];
       rows = report.deviceBreakdown.map((d) => [
         escapeCsv(d.deviceName),
         escapeCsv(d.subcenterName),
@@ -249,7 +291,8 @@ export default function AnalyticsPage() {
         escapeCsv(d.isOnline ? 'Online' : 'Offline'),
         d.todayRunningHours.toFixed(2),
         d.runningHours.toFixed(2),
-        d.uptimePct.toFixed(1),
+        String(d.activeDays ?? 0),
+        (d.avgDailyHours ?? 0).toFixed(2),
         d.playTimeHours.toFixed(2),
         String(d.playCount),
         String(d.sessionsCount),
@@ -258,7 +301,17 @@ export default function AnalyticsPage() {
       ]);
     } else if (activeTab === 'history') {
       filenamePrefix = 'device-on-off-history';
-      headers = ['Device', 'Subcenter', 'Circle', 'Power ON', 'Power OFF', 'Duration (hrs)', 'Duration (min)', 'Heartbeats', 'Status'];
+      headers = [
+        'Device',
+        'Subcenter',
+        'Circle',
+        'Power ON',
+        'Power OFF',
+        'Duration (hrs)',
+        'Duration (min)',
+        'Heartbeats',
+        'Status',
+      ];
       rows = report.onOffHistory.map((s) => [
         escapeCsv(s.deviceName),
         escapeCsv(s.subcenterName),
@@ -272,7 +325,19 @@ export default function AnalyticsPage() {
       ]);
     } else if (activeTab === 'playback') {
       filenamePrefix = 'playback-logs';
-      headers = ['Started At', 'Ended At', 'Device', 'Subcenter', 'Content Name', 'Filename', 'Category', 'Content Type', 'Tier', 'Duration (hrs)', 'Status'];
+      headers = [
+        'Started At',
+        'Ended At',
+        'Device',
+        'Subcenter',
+        'Content Name',
+        'Filename',
+        'Category',
+        'Content Type',
+        'Tier',
+        'Duration (hrs)',
+        'Status',
+      ];
       rows = report.logs.map((l) => [
         escapeCsv(formatDateTime12h(l.startedAt)),
         escapeCsv(l.endedAt ? formatDateTime12h(l.endedAt) : 'Playing'),
@@ -288,7 +353,17 @@ export default function AnalyticsPage() {
       ]);
     } else {
       filenamePrefix = 'content-summary';
-      headers = ['Content Name', 'Filename', 'Category', 'Content Type', 'Format', 'Total Plays', 'Total Play Time (hrs)', 'Devices Reached', 'Last Played'];
+      headers = [
+        'Content Name',
+        'Filename',
+        'Category',
+        'Content Type',
+        'Format',
+        'Total Plays',
+        'Total Play Time (hrs)',
+        'Devices Reached',
+        'Last Played',
+      ];
       rows = report.contentBreakdown.map((c) => [
         escapeCsv(c.contentName),
         escapeCsv(c.filename),
@@ -323,16 +398,69 @@ export default function AnalyticsPage() {
   }
 
   const summary = report?.summary;
-  const peakDay = report?.dailyTrend.reduce(
-    (best, d) => (d.runningHours > best.runningHours ? d : best),
-    { date: '', runningHours: 0, playCount: 0, activeDevices: 0, playTimeHours: 0 }
+  const activeDaysCount = summary?.activeDays ?? report?.dailyTrend.filter((d) => d.runningHours > 0).length ?? 0;
+  const avgDailyHrs = summary?.avgDailyHours ?? (activeDaysCount > 0 ? (summary?.totalRunningHours ?? 0) / activeDaysCount : 0);
+  const activeDevicesInRange =
+    summary?.activeDevicesInRange ??
+    report?.deviceBreakdown.filter((d) => d.runningHours > 0 || d.playCount > 0).length ??
+    0;
+
+  // Chart data: Hourly view when single day is active, otherwise Daily RH trend
+  const isHourlyMode = Boolean(report?.hourlyTrend?.length);
+  const chartBars = isHourlyMode
+    ? (report?.hourlyTrend || []).map((h) => ({
+        key: h.hour,
+        axisLabel: Number(h.hour) % 3 === 0 ? h.label : '',
+        title: `${formatDate(report?.range.startDate)} · ${h.label} BST`,
+        value: h.runningMinutes,
+        displayValue: `${h.runningMinutes}m`,
+        subMetric: `${h.activeDevices} active display${h.activeDevices !== 1 ? 's' : ''}`,
+        isHighlight: h.runningMinutes > 0,
+      }))
+    : (report?.dailyTrend || []).map((d) => ({
+        key: d.date,
+        axisLabel: formatShortDate(d.date),
+        title: formatDate(d.date),
+        value: d.runningHours,
+        displayValue: formatHoursReadable(d.runningHours),
+        subMetric: `${d.activeDevices} screen${d.activeDevices !== 1 ? 's' : ''} · ${d.playCount} play${d.playCount !== 1 ? 's' : ''}`,
+        isHighlight: d.date === report?.range.todayDate,
+      }));
+
+  const rawMax = Math.max(...chartBars.map((b) => b.value), isHourlyMode ? 60 : 1);
+  const chartMax = isHourlyMode
+    ? Math.max(60, Math.ceil(rawMax / 15) * 15)
+    : rawMax <= 4
+      ? Math.ceil(rawMax)
+      : Math.ceil(rawMax / 2) * 2;
+  const hoveredBar = hoveredIdx !== null ? chartBars[hoveredIdx] : null;
+  const peakBar = chartBars.reduce(
+    (best, b) => (b.value > best.value ? b : best),
+    chartBars[0] || { title: '—', value: 0, displayValue: '0m', subMetric: '' }
   );
 
+  // SVG layout coordinates
+  const SVG_W = 640;
+  const SVG_H = 220;
+  const PAD_L = 40;
+  const PAD_R = 14;
+  const PAD_T = 22;
+  const PAD_B = 28;
+  const PLOT_W = SVG_W - PAD_L - PAD_R;
+  const PLOT_H = SVG_H - PAD_T - PAD_B;
+  const slotW = chartBars.length > 0 ? PLOT_W / chartBars.length : PLOT_W;
+  const barW = Math.max(6, Math.min(34, slotW * 0.62));
+
   return (
-    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-7">
+    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-6">
       <AnimatePresence>
         {error && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="aether-error">
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="aether-error"
+          >
             <Icon name="error" className="text-sm shrink-0" />
             <span>{error}</span>
             <button onClick={() => setError('')} className="ml-auto opacity-50 hover:opacity-100">
@@ -343,9 +471,9 @@ export default function AnalyticsPage() {
       </AnimatePresence>
 
       {/* Header */}
-      <motion.div variants={itemVariants} className="aether-header">
+      <motion.div variants={itemVariants} className="aether-header !mb-0">
         <div>
-          <h2 className="aether-header-title">Analytics &amp; Telemetry</h2>
+          <h2 className="aether-header-title">Analytics</h2>
           <p className="aether-header-sub">
             {rangeLabel} &middot; {report?.range.timezone || 'Asia/Dhaka'} (BST)
           </p>
@@ -360,12 +488,6 @@ export default function AnalyticsPage() {
               </span>
             </div>
           </div>
-          <div className="px-3.5 py-2 rounded-xl bg-cyan/8 border border-cyan/20 leading-tight hidden sm:block">
-            <span className="text-[10px] font-data uppercase tracking-wider text-text-dim block">Filtered RH</span>
-            <span className="text-sm font-semibold font-data text-cyan">
-              {(summary?.totalRunningHours ?? 0).toFixed(1)} hrs ({formatHoursReadable(summary?.totalRunningHours)})
-            </span>
-          </div>
           <button
             onClick={handleExportCsv}
             disabled={!canExport}
@@ -378,15 +500,24 @@ export default function AnalyticsPage() {
         </div>
       </motion.div>
 
-      {/* Filters & Quick Presets */}
-      <motion.form variants={itemVariants} onSubmit={handleFilterSubmit} className="aether-card space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-edge">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Command Filter Bar */}
+      <motion.form
+        variants={itemVariants}
+        onSubmit={handleFilterSubmit}
+        className="aether-card !p-5 hover:!transform-none hover:!border-edge hover:!shadow-[0_1px_2px_rgba(0,0,0,0.02)] relative overflow-hidden"
+      >
+        {isFiltering && (
+          <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-indigo-500 via-emerald-500 to-indigo-500 animate-pulse" />
+        )}
+
+        {/* Row 1: Quick Presets & Date Range */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-edge">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-plate border border-edge">
             {(
               [
                 { id: 'today', label: 'Today' },
-                { id: '7d', label: 'Last 7 Days' },
-                { id: '30d', label: 'Last 30 Days' },
+                { id: '7d', label: '7 Days' },
+                { id: '30d', label: '30 Days' },
                 { id: 'all', label: 'All Time' },
               ] as const
             ).map((preset) => (
@@ -396,222 +527,345 @@ export default function AnalyticsPage() {
                 onClick={() => handlePreset(preset.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   activePreset === preset.id
-                    ? 'bg-cyan text-white shadow-xs'
-                    : 'bg-plate text-text-dim hover:text-text-prime hover:bg-edge/60'
+                    ? 'bg-white text-cyan shadow-xs font-semibold'
+                    : 'text-text-dim hover:text-text-prime'
                 }`}
               >
                 {preset.label}
               </button>
             ))}
           </div>
-          <span className="text-[11px] font-data text-text-dim flex items-center gap-1.5">
-            <Icon name="verified" className="text-sm text-signal" />
-            Running hours derived from 60s display heartbeats &amp; playback events
-          </span>
-        </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6 items-end">
-          <div>
-            <label className="aether-label">Start Date</label>
-            <input
-              type="date"
-              className="aether-input"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="aether-label">End Date</label>
-            <input
-              type="date"
-              className="aether-input"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-          </div>
-          {subcenterOptions.length > 2 && (
-            <div>
-              <label className="aether-label">Subcenter</label>
-              <Select
-                value={selectedSubcenter}
-                onChange={(val) => {
-                  setSelectedSubcenter(val);
-                  setSelectedDevice('');
-                }}
-                options={subcenterOptions}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-data text-text-dim">From</span>
+              <input
+                type="date"
+                aria-label="Start Date"
+                className="h-[38px] w-[144px] px-2.5 text-[13px] font-ui text-text-prime bg-abyss border border-[#d1d5db] rounded-lg outline-none focus:border-cyan"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
               />
             </div>
-          )}
-          <div>
-            <label className="aether-label">Device</label>
-            <Select value={selectedDevice} onChange={setSelectedDevice} options={filteredDeviceOptions} />
-          </div>
-          <div>
-            <label className="aether-label">Content Category</label>
-            <Select value={selectedCategory} onChange={setSelectedCategory} options={categoryOptions} />
-          </div>
-          <div className="flex gap-2">
-            <button type="submit" disabled={isFiltering} className="aether-btn w-full justify-center">
-              {isFiltering ? 'Loading...' : 'Apply'}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-data text-text-dim">To</span>
+              <input
+                type="date"
+                aria-label="End Date"
+                className="h-[38px] w-[144px] px-2.5 text-[13px] font-ui text-text-prime bg-abyss border border-[#d1d5db] rounded-lg outline-none focus:border-cyan"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </div>
+            <button type="submit" disabled={isFiltering} className="aether-btn !py-2 !px-4 !text-[13px]">
+              {isFiltering ? 'Updating...' : 'Apply Dates'}
             </button>
-            <button type="button" onClick={handleReset} className="aether-btn-icon !w-10 !h-10 shrink-0" title="Reset Filters">
+            <button
+              type="button"
+              onClick={handleReset}
+              className="aether-btn-icon !w-[38px] !h-[38px]"
+              title="Reset All Filters"
+            >
               <Icon name="restart_alt" />
             </button>
           </div>
         </div>
+
+        {/* Row 2: Instant Scope Dropdowns */}
+        <div className={`grid grid-cols-1 gap-4 pt-4 ${showSubcenterFilter ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+          {showSubcenterFilter && (
+            <div>
+              <label className="aether-label !mb-1.5">Subcenter</label>
+              <Select
+                value={selectedSubcenter}
+                onChange={handleSubcenterChange}
+                options={subcenterOptions}
+                placeholder="All Subcenters"
+              />
+            </div>
+          )}
+          <div>
+            <label className="aether-label !mb-1.5">Device</label>
+            <Select
+              value={selectedDevice}
+              onChange={handleDeviceChange}
+              options={filteredDeviceOptions}
+              placeholder="All Devices"
+            />
+          </div>
+          <div>
+            <label className="aether-label !mb-1.5">Content Category</label>
+            <Select
+              value={selectedCategory}
+              onChange={handleCategoryChange}
+              options={categoryOptions}
+              placeholder="All Categories"
+            />
+          </div>
+        </div>
+
+        {/* Active Filter Chips */}
+        {hasActiveFilters && (
+          <div className="flex flex-wrap items-center gap-2 pt-3.5 mt-3.5 border-t border-edge/70">
+            <span className="text-[11px] font-data uppercase tracking-wider text-text-dim mr-1">Active:</span>
+            {(startDate || endDate) && (
+              <FilterChip
+                label={`Period: ${rangeLabel}`}
+                onClear={() => {
+                  setStartDate('');
+                  setEndDate('');
+                  setActivePreset('all');
+                  runWithFilterState(() => fetchReports({ start: '', end: '' }), 'Failed to clear date range');
+                }}
+              />
+            )}
+            {selectedSubcenter && (
+              <FilterChip
+                label={`Subcenter: ${selectedSubcenterLabel || selectedSubcenter}`}
+                onClear={() => handleSubcenterChange('')}
+              />
+            )}
+            {selectedDevice && (
+              <FilterChip
+                label={`Device: ${selectedDeviceLabel || selectedDevice}`}
+                onClear={() => handleDeviceChange('')}
+              />
+            )}
+            {selectedCategory && (
+              <FilterChip
+                label={`Category: ${selectedCategoryLabel || selectedCategory}`}
+                onClear={() => handleCategoryChange('')}
+              />
+            )}
+            <button
+              type="button"
+              onClick={handleReset}
+              className="text-xs font-medium text-cyan hover:underline ml-auto"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
       </motion.form>
 
-      {/* 5 Executive KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      {/* 4 Executive KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <KpiCard
-          label="Filtered Total RH"
+          label="Total Running Hours (RH)"
           value={`${(summary?.totalRunningHours ?? 0).toFixed(1)}h`}
-          sub={`${formatHoursReadable(summary?.totalRunningHours)} active`}
+          sub={`${formatHoursReadable(summary?.totalRunningHours)} · ${activeDaysCount} active day${activeDaysCount !== 1 ? 's' : ''} · avg ${formatHoursReadable(avgDailyHrs)}/day`}
           icon="schedule"
-          tone="cyan"
+          accent="border-l-[3px] border-l-[#4f46e5]"
+          iconTone="bg-indigo-500/10 text-indigo-600"
         />
         <KpiCard
           label="Today RH (BST)"
           value={`${(summary?.todayRunningHours ?? 0).toFixed(1)}h`}
-          sub={`${formatHoursReadable(summary?.todayRunningHours)} on ${report?.range.todayDate || 'today'}`}
+          sub={`${formatHoursReadable(summary?.todayRunningHours)} active on ${formatDate(report?.range.todayDate)}`}
           icon="today"
-          tone="signal"
+          accent="border-l-[3px] border-l-[#10b981]"
+          iconTone="bg-emerald-500/10 text-emerald-600"
         />
         <KpiCard
           label="Display Fleet"
-          value={`${summary?.onlineDevices ?? 0}/${summary?.totalDevices ?? 0}`}
-          sub={`Avg uptime ${summary?.avgUptimePct ?? 0}%`}
+          value={`${summary?.onlineDevices ?? 0} / ${summary?.totalDevices ?? 0}`}
+          sub={`${activeDevicesInRange} active display${activeDevicesInRange !== 1 ? 's' : ''} in selected period`}
           icon="tv"
-          tone="indigo"
+          accent="border-l-[3px] border-l-[#3b82f6]"
+          iconTone="bg-blue-500/10 text-blue-600"
         />
         <KpiCard
-          label="Content Playback"
-          value={`${summary?.totalPlays ?? 0}`}
-          sub={`${formatHoursReadable(summary?.totalPlayTimeHours)} verified play time`}
+          label="Sessions & Playback"
+          value={`${summary?.totalSessions ?? 0} sessions`}
+          sub={`${summary?.totalPlays ?? 0} plays (${formatHoursReadable(summary?.totalPlayTimeHours)}) · ${summary?.uniqueContents ?? 0} contents`}
           icon="play_circle"
-          tone="amber"
-        />
-        <KpiCard
-          label="Sessions & Content"
-          value={`${summary?.totalSessions ?? 0}`}
-          sub={`${summary?.uniqueContents ?? 0} unique contents`}
-          icon="power_settings_new"
-          tone="slate"
+          accent="border-l-[3px] border-l-[#f59e0b]"
+          iconTone="bg-amber-500/10 text-amber-600"
         />
       </div>
 
-      {/* Visual Insights Row */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Daily Running Hours Trend Chart */}
-        <motion.div variants={itemVariants} className="aether-card xl:col-span-2 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-5 pb-4 border-b border-edge">
+      {/* Asymmetric 7/5 Visual Row */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        {/* SVG Running Hours Trend Chart (7 cols) */}
+        <motion.div
+          variants={itemVariants}
+          className="aether-card !p-5 xl:col-span-7 flex flex-col hover:!transform-none hover:!border-edge hover:!shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3 pb-3 border-b border-edge">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-cyan/10 text-cyan flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-600 flex items-center justify-center">
                 <Icon name="bar_chart" className="text-lg" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-text-prime">Daily Running Hours (RH) Trend</h3>
-                <p className="text-xs text-text-dim">Combined fleet display runtime per day (BST)</p>
+                <h3 className="text-sm font-semibold text-text-prime">
+                  {isHourlyMode ? 'Hourly Display Runtime (BST)' : 'Daily Running Hours (RH)'}
+                </h3>
+                <p className="text-xs text-text-dim">
+                  {hoveredBar
+                    ? `${hoveredBar.title}: ${hoveredBar.displayValue} (${hoveredBar.subMetric})`
+                    : peakBar.value > 0
+                      ? `Peak: ${peakBar.title} (${peakBar.displayValue}) · Hover any bar for details`
+                      : 'Combined display active duration (BST)'}
+                </p>
               </div>
             </div>
-            {peakDay && peakDay.runningHours > 0 && (
-              <div className="text-xs font-data px-2.5 py-1 rounded-lg bg-plate text-text-dim">
-                Peak: <span className="font-semibold text-text-prime">{formatDate(peakDay.date)}</span> ({formatHoursReadable(peakDay.runningHours)})
-              </div>
-            )}
+
+            <div className="flex items-center gap-3 text-[11px] font-data text-text-dim">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#4f46e5]" /> Runtime
+              </span>
+              {!isHourlyMode && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#10b981]" /> Today
+                </span>
+              )}
+            </div>
           </div>
 
-          {report?.dailyTrend.length ? (
-            <div className="relative flex-1 flex flex-col justify-end min-h-[220px]">
-              {/* Grid lines */}
-              <div className="relative h-44 flex items-end gap-1.5 sm:gap-2 px-1">
-                <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
-                  {[1, 0.5, 0].map((ratio) => (
-                    <div key={ratio} className="w-full border-b border-dashed border-edge/80 flex justify-end">
-                      <span className="text-[10px] font-data text-text-ghost -translate-y-2 pr-1">
-                        {(maxTrendHours * ratio).toFixed(0)}h
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {report.dailyTrend.map((day, idx) => {
-                  const pct = Math.max(
-                    day.runningHours > 0 ? 4 : 0,
-                    Math.min(100, (day.runningHours / maxTrendHours) * 100)
-                  );
-                  const isHovered = hoveredDay === day.date;
-                  const showLabel =
-                    report.dailyTrend.length <= 12 ||
-                    idx % Math.ceil(report.dailyTrend.length / 10) === 0 ||
-                    idx === report.dailyTrend.length - 1;
-
+          {chartBars.length > 0 && chartBars.some((b) => b.value > 0) ? (
+            <div className="w-full pt-1">
+              <svg
+                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                className="w-full h-[220px] select-none"
+                role="img"
+                aria-label="Running Hours Chart"
+              >
+                {/* Y-axis guide lines & labels */}
+                {[0, 0.33, 0.67, 1].map((ratio, i) => {
+                  const y = PAD_T + PLOT_H * (1 - ratio);
+                  const val = Math.round(chartMax * ratio);
                   return (
-                    <div
-                      key={day.date}
-                      onMouseEnter={() => setHoveredDay(day.date)}
-                      onMouseLeave={() => setHoveredDay(null)}
-                      className="relative flex-1 h-full flex flex-col items-center justify-end group z-10"
-                    >
-                      {isHovered && (
-                        <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-30 w-44 p-2.5 rounded-xl bg-slate-900 text-white shadow-xl pointer-events-none text-[11px] font-data">
-                          <div className="font-semibold text-white mb-1">{formatDate(day.date)}</div>
-                          <div className="flex justify-between text-slate-300">
-                            <span>Running Time:</span>
-                            <span className="text-emerald-400 font-semibold">{formatHoursReadable(day.runningHours)}</span>
-                          </div>
-                          <div className="flex justify-between text-slate-300">
-                            <span>Active Screens:</span>
-                            <span>{day.activeDevices}</span>
-                          </div>
-                          <div className="flex justify-between text-slate-300">
-                            <span>Content Plays:</span>
-                            <span>{day.playCount}</span>
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="w-full max-w-[34px] h-full flex items-end justify-center">
-                        <div
-                          style={{ height: `${pct}%` }}
-                          className={`w-full rounded-t-md transition-all duration-300 ${
-                            day.runningHours > 0
-                              ? 'bg-gradient-to-t from-indigo-600 to-indigo-400 group-hover:from-emerald-500 group-hover:to-teal-400 shadow-xs'
-                              : 'bg-edge/50 h-[2px]'
-                          }`}
-                        />
-                      </div>
-
-                      <span className="mt-2 text-[10px] font-data text-text-dim whitespace-nowrap h-4">
-                        {showLabel ? day.date.slice(5) : ''}
-                      </span>
-                    </div>
+                    <g key={i}>
+                      <line
+                        x1={PAD_L}
+                        x2={SVG_W - PAD_R}
+                        y1={y}
+                        y2={y}
+                        stroke="#e5e7eb"
+                        strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={PAD_L - 6}
+                        y={y + 3}
+                        textAnchor="end"
+                        fill="#9ca3af"
+                        fontSize="10"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {isHourlyMode ? `${val}m` : `${val}h`}
+                      </text>
+                    </g>
                   );
                 })}
-              </div>
+
+                {/* Bars & X Labels */}
+                {chartBars.map((bar, idx) => {
+                  const barH = bar.value > 0 ? Math.max(4, (bar.value / chartMax) * PLOT_H) : 0;
+                  const x = PAD_L + idx * slotW + (slotW - barW) / 2;
+                  const y = PAD_T + PLOT_H - barH;
+                  const isHov = hoveredIdx === idx;
+                  const fill = isHov
+                    ? '#3730a3'
+                    : bar.isHighlight
+                      ? '#10b981'
+                      : '#4f46e5';
+
+                  const showAxis =
+                    isHourlyMode
+                      ? Boolean(bar.axisLabel)
+                      : chartBars.length <= 10 ||
+                        idx % Math.ceil(chartBars.length / 8) === 0 ||
+                        idx === chartBars.length - 1;
+
+                  const showTopVal =
+                    bar.value > 0 &&
+                    ((chartBars.length <= 16 && barH >= 14) || isHov);
+
+                  return (
+                    <g
+                      key={bar.key}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredIdx(idx)}
+                      onMouseLeave={() => setHoveredIdx(null)}
+                    >
+                      {/* Invisible full-height hover column */}
+                      <rect
+                        x={PAD_L + idx * slotW}
+                        y={PAD_T}
+                        width={slotW}
+                        height={PLOT_H}
+                        fill={isHov ? 'rgba(79, 70, 229, 0.04)' : 'transparent'}
+                      />
+                      {barH > 0 && (
+                        <rect
+                          x={x}
+                          y={y}
+                          width={barW}
+                          height={barH}
+                          rx={4}
+                          fill={fill}
+                        />
+                      )}
+                      {showTopVal && (
+                        <text
+                          x={x + barW / 2}
+                          y={Math.max(12, y - 5)}
+                          textAnchor="middle"
+                          fill="#1f2937"
+                          fontSize="9.5"
+                          fontWeight="600"
+                          fontFamily="Plus Jakarta Sans, sans-serif"
+                        >
+                          {isHourlyMode ? `${bar.value}m` : `${bar.value.toFixed(1)}h`}
+                        </text>
+                      )}
+                      {showAxis && (
+                        <text
+                          x={x + barW / 2}
+                          y={SVG_H - 8}
+                          textAnchor="middle"
+                          fill="#6b7280"
+                          fontSize="10"
+                          fontFamily="Plus Jakarta Sans, sans-serif"
+                        >
+                          {bar.axisLabel}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
             </div>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center py-12 text-text-dim text-xs">
-              No activity recorded in this date window.
+            <div className="flex-1 flex flex-col items-center justify-center py-14 text-text-dim text-xs">
+              <Icon name="bar_chart" className="text-3xl text-text-ghost mb-2" />
+              No running hours recorded in this filter window.
             </div>
           )}
         </motion.div>
 
-        {/* Device Runtime Leaderboard */}
-        <motion.div variants={itemVariants} className="aether-card flex flex-col">
-          <div className="flex items-center justify-between mb-4 pb-4 border-b border-edge">
+        {/* Device Runtime Leaderboard (5 cols) */}
+        <motion.div
+          variants={itemVariants}
+          className="aether-card !p-5 xl:col-span-5 flex flex-col hover:!transform-none hover:!border-edge hover:!shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+        >
+          <div className="flex items-center justify-between mb-3 pb-3 border-b border-edge">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center">
                 <Icon name="leaderboard" className="text-lg" />
               </div>
               <div>
                 <h3 className="text-sm font-semibold text-text-prime">Device Runtime</h3>
-                <p className="text-xs text-text-dim">Click a device to isolate metrics</p>
+                <p className="text-xs text-text-dim">Click any device to filter or clear</p>
               </div>
             </div>
+            <span className="text-xs font-data px-2 py-0.5 rounded-md bg-plate text-text-dim">
+              {report?.deviceBreakdown.length ?? 0} displays
+            </span>
           </div>
 
-          <div className="space-y-3 overflow-y-auto max-h-[260px] pr-1 custom-scrollbar">
+          <div className="space-y-2.5 overflow-y-auto max-h-[235px] pr-1 custom-scrollbar">
             {report?.deviceBreakdown.length ? (
               report.deviceBreakdown.map((dev) => {
                 const barPct = Math.min(100, Math.round((dev.runningHours / maxDeviceHours) * 100));
@@ -620,11 +874,11 @@ export default function AnalyticsPage() {
                   <button
                     key={dev.deviceId}
                     type="button"
-                    onClick={() => handleQuickDeviceFilter(dev.deviceId)}
+                    onClick={() => handleDeviceChange(isSelected ? '' : dev.deviceId)}
                     className={`w-full text-left p-2.5 rounded-xl border transition-all ${
                       isSelected
                         ? 'border-cyan bg-cyan/5'
-                        : 'border-edge/70 hover:border-cyan/40 hover:bg-plate/50'
+                        : 'border-edge/80 hover:border-cyan/40 hover:bg-plate/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -634,7 +888,9 @@ export default function AnalyticsPage() {
                             dev.isOnline ? 'bg-signal animate-pulse' : 'bg-text-ghost'
                           }`}
                         />
-                        <span className="text-xs font-semibold text-text-prime truncate">{dev.deviceName}</span>
+                        <span className="text-[13px] font-semibold text-text-prime truncate">
+                          {dev.deviceName}
+                        </span>
                       </div>
                       <span className="text-xs font-data font-semibold text-text-prime shrink-0">
                         {formatHoursReadable(dev.runningHours)}
@@ -642,19 +898,21 @@ export default function AnalyticsPage() {
                     </div>
                     <div className="h-1.5 w-full bg-plate rounded-full overflow-hidden mb-1.5">
                       <div
-                        style={{ width: `${Math.max(barPct, dev.runningHours > 0 ? 4 : 0)}%` }}
+                        style={{ width: `${dev.runningHours > 0 ? Math.max(barPct, 4) : 0}%` }}
                         className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-500"
                       />
                     </div>
-                    <div className="flex items-center justify-between text-[10px] font-data text-text-dim">
+                    <div className="flex items-center justify-between text-[11px] font-data text-text-dim">
                       <span className="truncate">{dev.subcenterName}</span>
-                      <span>Today: {formatHoursReadable(dev.todayRunningHours)}</span>
+                      <span className={dev.todayRunningHours > 0 ? 'text-emerald-700 font-medium' : ''}>
+                        Today: {formatHoursReadable(dev.todayRunningHours)}
+                      </span>
                     </div>
                   </button>
                 );
               })
             ) : (
-              <div className="py-10 text-center text-xs text-text-dim">No devices in current scope.</div>
+              <div className="py-12 text-center text-xs text-text-dim">No devices match current filters.</div>
             )}
           </div>
         </motion.div>
@@ -685,7 +943,7 @@ export default function AnalyticsPage() {
 
         {/* Tab 1: Device Play Time */}
         {activeTab === 'devices' && (
-          <div className="aether-card !p-0 overflow-hidden">
+          <div className="aether-card !p-0 overflow-hidden hover:!transform-none hover:!border-edge">
             <div className="overflow-x-auto">
               <table className="aether-table">
                 <thead>
@@ -712,38 +970,46 @@ export default function AnalyticsPage() {
                           </div>
                         </td>
                         <td>
-                          <span className={`aether-badge ${d.isOnline ? 'aether-badge-signal' : 'bg-plate text-text-dim border border-edge'}`}>
+                          <span
+                            className={`aether-badge ${
+                              d.isOnline ? 'aether-badge-signal' : 'bg-plate text-text-dim border border-edge'
+                            }`}
+                          >
                             <span className={`w-1.5 h-1.5 rounded-full ${d.isOnline ? 'bg-signal' : 'bg-text-ghost'}`} />
                             {d.isOnline ? 'Online' : 'Offline'}
                           </span>
                         </td>
                         <td>
                           <div className="flex flex-col font-data">
-                            <span className="text-sm font-semibold text-emerald-700">{formatHoursReadable(d.todayRunningHours)}</span>
+                            <span className="text-sm font-semibold text-emerald-700">
+                              {formatHoursReadable(d.todayRunningHours)}
+                            </span>
                             <span className="text-[11px] text-text-dim">{d.todayRunningHours.toFixed(2)} hrs</span>
                           </div>
                         </td>
                         <td>
                           <div className="flex flex-col font-data">
                             <span className="text-sm font-semibold text-text-prime">
-                              {formatHoursReadable(d.runningHours)}{' '}
-                              <span className="text-[11px] font-normal text-text-dim">({d.uptimePct}%)</span>
+                              {formatHoursReadable(d.runningHours)}
                             </span>
-                            <span className="text-[11px] text-text-dim">{d.runningHours.toFixed(2)} hrs</span>
+                            <span className="text-[11px] text-text-dim">
+                              {d.runningHours.toFixed(2)} hrs
+                              {(d.activeDays ?? 0) > 0 ? ` · ${d.activeDays}d` : ''}
+                            </span>
                           </div>
                         </td>
                         <td>
                           <div className="flex flex-col font-data">
                             <span className="text-sm font-medium text-text-prime">{formatHoursReadable(d.playTimeHours)}</span>
-                            <span className="text-[11px] text-text-dim">{d.playCount} play{d.playCount !== 1 ? 's' : ''}</span>
+                            <span className="text-[11px] text-text-dim">
+                              {d.playCount} play{d.playCount !== 1 ? 's' : ''}
+                            </span>
                           </div>
                         </td>
                         <td className="font-data text-sm text-text-prime">{d.sessionsCount}</td>
                         <td>
                           <div className="flex flex-col text-xs font-data">
-                            <span className="text-text-prime">
-                              ON: {d.lastOnAt ? formatDateTime12h(d.lastOnAt) : '—'}
-                            </span>
+                            <span className="text-text-prime">ON: {d.lastOnAt ? formatDateTime12h(d.lastOnAt) : '—'}</span>
                             <span className="text-text-dim">
                               OFF: {d.isOnline ? 'Active Now' : d.lastOffAt ? formatDateTime12h(d.lastOffAt) : '—'}
                             </span>
@@ -752,7 +1018,11 @@ export default function AnalyticsPage() {
                       </tr>
                     ))
                   ) : (
-                    <EmptyTableState colSpan={7} title="No Devices Found" description="Adjust filters or register devices to inspect device runtime." />
+                    <EmptyTableState
+                      colSpan={7}
+                      title="No Devices Found"
+                      description="Adjust filters or register devices to inspect device runtime."
+                    />
                   )}
                 </tbody>
               </table>
@@ -762,7 +1032,7 @@ export default function AnalyticsPage() {
 
         {/* Tab 2: Device ON/OFF History */}
         {activeTab === 'history' && (
-          <div className="aether-card !p-0 overflow-hidden">
+          <div className="aether-card !p-0 overflow-hidden hover:!transform-none hover:!border-edge">
             <div className="overflow-x-auto">
               <table className="aether-table">
                 <thead>
@@ -801,7 +1071,11 @@ export default function AnalyticsPage() {
                         </td>
                         <td className="text-xs font-data text-text-dim">{s.heartbeats}</td>
                         <td className="text-right">
-                          <span className={`aether-badge ${s.status === 'Online' ? 'aether-badge-signal' : 'bg-plate text-text-dim border border-edge'}`}>
+                          <span
+                            className={`aether-badge ${
+                              s.status === 'Online' ? 'aether-badge-signal' : 'bg-plate text-text-dim border border-edge'
+                            }`}
+                          >
                             <Icon name={s.status === 'Online' ? 'sensors' : 'power_off'} className="text-xs" />
                             {s.status}
                           </span>
@@ -809,7 +1083,11 @@ export default function AnalyticsPage() {
                       </tr>
                     ))
                   ) : (
-                    <EmptyTableState colSpan={6} title="No ON/OFF Sessions Recorded" description="No device heartbeat sessions fall within the selected date range." />
+                    <EmptyTableState
+                      colSpan={6}
+                      title="No ON/OFF Sessions Recorded"
+                      description="No device heartbeat sessions fall within the selected date range."
+                    />
                   )}
                 </tbody>
               </table>
@@ -828,7 +1106,7 @@ export default function AnalyticsPage() {
                 </span>
               </div>
             )}
-            <div className="aether-card !p-0 overflow-hidden">
+            <div className="aether-card !p-0 overflow-hidden hover:!transform-none hover:!border-edge">
               <div className="overflow-x-auto">
                 <table className="aether-table">
                   <thead>
@@ -846,7 +1124,9 @@ export default function AnalyticsPage() {
                         <tr key={log.id}>
                           <td>
                             <div className="flex flex-col text-xs font-data">
-                              <span className="font-medium text-text-prime whitespace-nowrap">{formatDateTime12h(log.startedAt)}</span>
+                              <span className="font-medium text-text-prime whitespace-nowrap">
+                                {formatDateTime12h(log.startedAt)}
+                              </span>
                               <span className="text-text-dim whitespace-nowrap">
                                 {log.endedAt ? `Ended ${formatDateTime12h(log.endedAt)}` : 'In progress'}
                               </span>
@@ -873,7 +1153,11 @@ export default function AnalyticsPage() {
                             </div>
                           </td>
                           <td>
-                            <span className={`text-[10px] font-data font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${tierBadgeClass(log.tier)}`}>
+                            <span
+                              className={`text-[10px] font-data font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${tierBadgeClass(
+                                log.tier
+                              )}`}
+                            >
                               {tierShortLabel(log.tier)}
                             </span>
                           </td>
@@ -913,7 +1197,7 @@ export default function AnalyticsPage() {
 
         {/* Tab 4: Content Breakdown */}
         {activeTab === 'content' && (
-          <div className="aether-card !p-0 overflow-hidden">
+          <div className="aether-card !p-0 overflow-hidden hover:!transform-none hover:!border-edge">
             <div className="overflow-x-auto">
               <table className="aether-table">
                 <thead>
@@ -966,7 +1250,11 @@ export default function AnalyticsPage() {
                       </tr>
                     ))
                   ) : (
-                    <EmptyTableState colSpan={7} title="No Content Summary Available" description="Content play statistics appear here once playback logs are recorded in range." />
+                    <EmptyTableState
+                      colSpan={7}
+                      title="No Content Summary Available"
+                      description="Content play statistics appear here once playback logs are recorded in range."
+                    />
                   )}
                 </tbody>
               </table>
@@ -978,35 +1266,52 @@ export default function AnalyticsPage() {
   );
 }
 
+function FilterChip({ label, onClear }: { label: string; onClear: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan/8 text-cyan border border-cyan/20 text-xs font-medium">
+      <span>{label}</span>
+      <button
+        type="button"
+        onClick={onClear}
+        className="hover:text-text-prime transition-colors flex items-center"
+        title="Remove filter"
+      >
+        <Icon name="close" className="text-xs" />
+      </button>
+    </span>
+  );
+}
+
 function KpiCard({
   label,
   value,
   sub,
   icon,
-  tone,
+  accent,
+  iconTone,
 }: {
   label: string;
   value: string;
   sub: string;
   icon: string;
-  tone: 'cyan' | 'signal' | 'indigo' | 'amber' | 'slate';
+  accent: string;
+  iconTone: string;
 }) {
-  const toneStyles: Record<string, string> = {
-    cyan: 'bg-cyan/10 text-cyan',
-    signal: 'bg-emerald-500/10 text-emerald-600',
-    indigo: 'bg-indigo-500/10 text-indigo-600',
-    amber: 'bg-amber-500/10 text-amber-600',
-    slate: 'bg-plate text-text-dim',
-  };
-
   return (
-    <motion.div variants={itemVariants} className="aether-card !p-4 flex items-start justify-between gap-3">
+    <motion.div
+      variants={itemVariants}
+      className={`aether-card !p-4 ${accent} flex items-start justify-between gap-3 hover:!transform-none hover:!border-edge`}
+    >
       <div className="min-w-0">
-        <span className="text-[11px] font-data uppercase tracking-wider text-text-dim block mb-1">{label}</span>
+        <span className="text-[11px] font-data font-medium uppercase tracking-wider text-text-dim block mb-1 whitespace-nowrap">
+          {label}
+        </span>
         <div className="text-2xl font-bold font-data text-text-prime leading-tight">{value}</div>
-        <span className="text-xs font-data text-text-dim mt-1 block truncate" title={sub}>{sub}</span>
+        <span className="text-xs font-data text-text-dim mt-1.5 block truncate" title={sub}>
+          {sub}
+        </span>
       </div>
-      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${toneStyles[tone]}`}>
+      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${iconTone}`}>
         <Icon name={icon} className="text-lg" />
       </div>
     </motion.div>

@@ -731,10 +731,10 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
       return entry
     }
 
-    // Pre-fill bounded date range (up to 45 days) for continuous chart axis
+    // Pre-fill bounded date range (up to 35 days) or ensure today in All Time
     if (parsed.start && parsed.end) {
       const spanDays = Math.ceil((parsed.end.getTime() - parsed.start.getTime()) / DAY_MS)
-      if (spanDays <= 45) {
+      if (spanDays <= 35) {
         let cursor = parsed.start.getTime()
         const limitEnd = Math.min(parsed.end.getTime(), bstTodayEndMs)
         while (cursor <= limitEnd) {
@@ -743,10 +743,19 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
         }
       }
     } else if (!parsed.start && !parsed.end) {
-      for (let i = 13; i >= 0; i--) {
-        ensureDay(toBSTDateKey(new Date(nowMs - i * DAY_MS)))
-      }
+      ensureDay(todayStr)
     }
+
+    const isSingleDay = Boolean(parsed.startStr && parsed.endStr && parsed.startStr === parsed.endStr)
+    const singleDayStartMs = isSingleDay && parsed.start ? parsed.start.getTime() : 0
+    const hourlyBuckets = isSingleDay
+      ? Array.from({ length: 24 }, (_, h) => ({
+          hour: String(h).padStart(2, '0'),
+          label: h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`,
+          ms: 0,
+          devices: new Set<string>(),
+        }))
+      : null
 
     const onOffHistory: Array<{
       id: string
@@ -838,6 +847,7 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
       let devRangeMs = 0
       let devTodayMs = 0
       let devSessionsCount = 0
+      const devDayKeys = new Set<string>()
 
       for (const s of sessions) {
         const todayOverlap = clipDurationMs(s.onAtMs, s.effectiveEndMs, bstTodayStartMs, bstTodayEndMs)
@@ -854,7 +864,20 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
             const dEntry = ensureDay(dayKey)
             dEntry.runningMs += sliceMs
             dEntry.devices.add(device.id)
+            if (sliceMs > 0) devDayKeys.add(dayKey)
           })
+
+          if (hourlyBuckets) {
+            for (let h = 0; h < 24; h++) {
+              const hStart = singleDayStartMs + h * 3600_000
+              const hEnd = hStart + 3600_000
+              const hOverlap = clipDurationMs(clippedStart, clippedEnd, hStart, hEnd)
+              if (hOverlap > 0) {
+                hourlyBuckets[h].ms += hOverlap
+                hourlyBuckets[h].devices.add(device.id)
+              }
+            }
+          }
 
           onOffHistory.push({
             id: s.id,
@@ -885,6 +908,9 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
       const lastSession = sessions.length ? sessions[sessions.length - 1] : null
       const dp = devicePlayStats.get(device.id) || { playMs: 0, playCount: 0 }
 
+      const devRunningHrs = Number((devRangeMs / (1000 * 60 * 60)).toFixed(2))
+      const devActiveDays = devDayKeys.size
+
       return {
         deviceId: device.id,
         deviceName: device.name,
@@ -894,8 +920,10 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
         companyName: device.subcenter?.circle?.company?.name || '—',
         isOnline: device.isOnline,
         lastHeartbeat: device.lastHeartbeat.toISOString(),
-        runningHours: Number((devRangeMs / (1000 * 60 * 60)).toFixed(2)),
+        runningHours: devRunningHrs,
         todayRunningHours: Number((devTodayMs / (1000 * 60 * 60)).toFixed(2)),
+        activeDays: devActiveDays,
+        avgDailyHours: devActiveDays > 0 ? Number((devRunningHrs / devActiveDays).toFixed(2)) : 0,
         playTimeHours: Number((dp.playMs / (1000 * 60 * 60)).toFixed(2)),
         playCount: dp.playCount,
         sessionsCount: devSessionsCount,
@@ -978,6 +1006,19 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
     const avgUptimePct = deviceBreakdown.length
       ? Number((deviceBreakdown.reduce((acc, d) => acc + d.uptimePct, 0) / deviceBreakdown.length).toFixed(1))
       : 0
+    const activeDays = dailyTrend.filter((d) => d.runningHours > 0).length
+    const avgDailyHours = activeDays > 0 ? Number((totalRunningHours / activeDays).toFixed(2)) : 0
+    const activeDevicesInRange = deviceBreakdown.filter((d) => d.runningHours > 0 || d.playCount > 0).length
+
+    const hourlyTrend = hourlyBuckets
+      ? hourlyBuckets.map((b) => ({
+          hour: b.hour,
+          label: b.label,
+          runningMinutes: Math.round(b.ms / 60000),
+          runningHours: Number((b.ms / (1000 * 60 * 60)).toFixed(2)),
+          activeDevices: b.devices.size,
+        }))
+      : undefined
 
     res.json({
       range: {
@@ -998,9 +1039,13 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
         onlineDevices: onlineDevicesCount,
         offlineDevices: filteredDevices.length - onlineDevicesCount,
         avgUptimePct,
+        activeDays,
+        avgDailyHours,
+        activeDevicesInRange,
       },
       totalHours: totalRunningHours,
       dailyTrend,
+      ...(hourlyTrend ? { hourlyTrend } : {}),
       deviceBreakdown,
       onOffHistory: onOffHistory.slice(0, 500),
       contentBreakdown,

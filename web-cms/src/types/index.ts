@@ -163,6 +163,14 @@ export interface DailyTrendPoint {
   activeDevices: number;
 }
 
+export interface HourlyTrendPoint {
+  hour: string;
+  label: string;
+  runningMinutes: number;
+  runningHours: number;
+  activeDevices: number;
+}
+
 export interface DeviceBreakdownItem {
   deviceId: string;
   deviceName: string;
@@ -174,6 +182,8 @@ export interface DeviceBreakdownItem {
   lastHeartbeat: string;
   runningHours: number;
   todayRunningHours: number;
+  activeDays?: number;
+  avgDailyHours?: number;
   playTimeHours: number;
   playCount: number;
   sessionsCount: number;
@@ -243,6 +253,9 @@ export interface ReportSummary {
   onlineDevices: number;
   offlineDevices: number;
   avgUptimePct: number;
+  activeDays?: number;
+  avgDailyHours?: number;
+  activeDevicesInRange?: number;
 }
 
 export interface ReportData {
@@ -255,6 +268,7 @@ export interface ReportData {
   summary: ReportSummary;
   totalHours: number;
   dailyTrend: DailyTrendPoint[];
+  hourlyTrend?: HourlyTrendPoint[];
   deviceBreakdown: DeviceBreakdownItem[];
   onOffHistory: OnOffSession[];
   contentBreakdown: ContentBreakdownItem[];

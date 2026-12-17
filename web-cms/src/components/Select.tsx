@@ -37,11 +37,15 @@ export function Select({
     const rect = triggerRef.current.getBoundingClientRect();
     const scrollY = window.scrollY;
     const scrollX = window.scrollX;
+    const minWidth = Math.max(rect.width, 240);
+    const maxWidth = Math.min(380, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.left + scrollX, window.innerWidth + scrollX - minWidth - 12));
     setDropdownStyle({
       position: 'absolute',
-      top: rect.bottom + scrollY + 8,
-      left: rect.left + scrollX,
-      width: rect.width,
+      top: rect.bottom + scrollY + 6,
+      left,
+      minWidth,
+      maxWidth,
       zIndex: 9999,
     });
   }, []);
@@ -112,9 +116,10 @@ export function Select({
                 onChange(option.value);
                 setIsOpen(false);
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm rounded-lg transition-all duration-150 text-left border-none font-['Space_Grotesk',sans-serif] ${
+              title={option.label}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] rounded-lg transition-all duration-150 text-left border-none font-['Space_Grotesk',sans-serif] ${
                 option.value === value
-                  ? 'bg-[rgba(79,70,229,0.05)] text-[#4f46e5] font-medium'
+                  ? 'bg-[rgba(79,70,229,0.06)] text-[#4f46e5] font-medium'
                   : 'bg-transparent text-[#1f2937] hover:bg-[#f3f4f6] hover:text-[#4f46e5]'
               }`}
             >
@@ -143,7 +148,7 @@ export function Select({
         type="button"
         onClick={() => !disabled && setIsOpen(!isOpen)}
         disabled={disabled}
-        className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-sm rounded-lg border outline-none transition-all duration-150 font-['Space_Grotesk',sans-serif] ${
+        className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-[13px] rounded-lg border outline-none transition-all duration-150 font-['Space_Grotesk',sans-serif] ${
           disabled
             ? 'opacity-45 cursor-not-allowed bg-[#f3f4f6] border-[#e5e7eb]'
             : isOpen
@@ -152,6 +157,7 @@ export function Select({
         }`}
       >
         <span
+          title={selectedOption?.label || placeholder}
           className={`truncate ${
             selectedOption ? 'text-[#1f2937]' : 'text-[#9ca3af]'
           }`}
