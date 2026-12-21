@@ -155,25 +155,26 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Top-left translucent frosted Metal brand logo -->
+    <!-- Top-left Metal brand logo pill (matches top-right dark glass pill) -->
     <FrameLayout
         android:id="@+id/brandLogoPill"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
         android:layout_marginStart="20dp"
-        android:layout_marginTop="18dp"
-        android:alpha="0.82"
-        android:background="@drawable/bg_logo_watermark"
+        android:layout_marginTop="20dp"
+        android:alpha="0.88"
+        android:background="@drawable/bg_glass_pill"
         android:clickable="false"
         android:focusable="false"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="6dp">
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp">
 
         <ImageView
             android:id="@+id/brandLogoImage"
-            android:layout_width="96dp"
-            android:layout_height="35dp"
+            android:layout_width="wrap_content"
+            android:layout_height="20dp"
+            android:adjustViewBounds="true"
             android:contentDescription="Metal Logo"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_metal_logo" />

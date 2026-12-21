@@ -529,27 +529,27 @@
       border-left: 3px solid #ef4444;
     }
 
-    /* Brand Logo Watermark (Top-Left Frosted Pill) */
+    /* Brand Logo Pill (Top-Left Dark Glass — matches #device-info) */
     #brand-logo {
       position: absolute;
-      top: 18px;
+      top: 20px;
       left: 20px;
       z-index: 45;
       pointer-events: none;
-      background: rgba(255, 255, 255, 0.45);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.32);
-      border-radius: 12px;
-      padding: 6px 12px;
-      opacity: 0.82;
+      background: rgba(27, 27, 29, 0.72);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 1rem;
+      padding: 8px 16px;
+      opacity: 0.88;
       display: flex;
       align-items: center;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
     }
 
     #brand-logo img {
-      height: 28px;
+      height: 20px;
       width: auto;
       display: block;
     }
@@ -879,7 +879,7 @@
 
   <!-- Brand Logo Watermark (top-left) -->
   <div id="brand-logo">
-    <img src="logo.png" alt="Metal">
+    <img src="logo-tv.png" alt="Metal">
   </div>
 
   <!-- Device Info (subcenter + live clock + re-pair) -->
