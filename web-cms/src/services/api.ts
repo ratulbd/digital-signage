@@ -17,11 +17,25 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem('token');
       window.location.href = '/login';
+      return Promise.reject(error);
     }
+
+    const config = error.config as (typeof error.config & { _retried?: boolean }) | undefined;
+    if (
+      config &&
+      !error.response &&
+      !config._retried &&
+      String(config.method || '').toLowerCase() === 'get'
+    ) {
+      config._retried = true;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return api.request(config);
+    }
+
     return Promise.reject(error);
   }
 );
