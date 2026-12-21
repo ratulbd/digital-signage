@@ -77,6 +77,7 @@ export interface MediaItem {
   tvUrl?: string | null;
   type: 'IMAGE' | 'VIDEO' | 'DOCUMENT' | 'TEXT';
   size: number;
+  durationSec?: number | null;
   isPublic?: boolean;
   publishedBy?: string;
   companyId?: string | null;

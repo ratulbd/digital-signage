@@ -466,9 +466,32 @@ class TVPlayer {
       subcenterEl.textContent = this.subcenterName || 'Unknown Location';
       el.classList.add('visible');
     }
+    this.startLiveClock();
     const repairBtn = document.getElementById('device-info-repair');
     if (repairBtn) {
       repairBtn.onclick = () => this.startRePair();
+    }
+  }
+
+  startLiveClock() {
+    const update = () => {
+      const clockEl = document.getElementById('device-info-clock');
+      if (!clockEl) return;
+      try {
+        clockEl.textContent = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Dhaka',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true
+        }).format(new Date());
+      } catch (e) {
+        clockEl.textContent = new Date().toLocaleTimeString();
+      }
+    };
+    update();
+    if (!this.clockInterval) {
+      this.clockInterval = setInterval(update, 1000);
     }
   }
 
@@ -1174,12 +1197,12 @@ class TVPlayer {
     this.showScheduleInfo(media);
     this.reportPlayback('started', media);
 
-    // Auto-hide device info pill after 5s during active playback
+    // Keep device info pill (subcenter + live BST clock) permanently visible during playback
+    if (this.deviceInfoTimeout) {
+      clearTimeout(this.deviceInfoTimeout);
+      this.deviceInfoTimeout = null;
+    }
     this.showDeviceInfo();
-    if (this.deviceInfoTimeout) clearTimeout(this.deviceInfoTimeout);
-    this.deviceInfoTimeout = setTimeout(() => {
-      this.hideDeviceInfo();
-    }, 5000);
 
     let playUrl = url;
 

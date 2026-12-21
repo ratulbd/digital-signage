@@ -84,6 +84,26 @@ const formatDurationMins = (mins: number) => {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 };
 
+const formatDurationClock = (sec?: number | null) => {
+  if (!sec || sec <= 0) return null;
+  const s = Math.round(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
+};
+
+const formatTotalSec = (sec: number) => {
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return rem > 0 ? `${h}h ${m}m ${rem}s` : m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+};
+
 const mediaTypeIcon = (type?: string | null) => {
   const t = String(type || '').toUpperCase();
   if (t === 'VIDEO') return 'movie';
@@ -435,6 +455,7 @@ export default function SchedulesPage() {
                             m.category?.name && m.contentType?.name
                               ? `${m.category.name} / ${m.contentType.name}`
                               : (m.category?.name || m.contentType?.name || ''),
+                            m.type === 'VIDEO' && m.durationSec ? formatDurationClock(m.durationSec) : '',
                             formatBytesMb(m.size),
                             m.isPublic ? 'Public' : '',
                           ]
@@ -534,7 +555,9 @@ export default function SchedulesPage() {
                           </div>
                         ) : (
                           <span className="text-[11px] font-data px-2 py-1 rounded-md bg-plate text-text-dim border border-edge shrink-0">
-                            {isVideo ? 'Auto (full video)' : 'Auto (narration)'}
+                            {isVideo
+                              ? (m?.durationSec ? formatDurationClock(m.durationSec) : 'Auto (full video)')
+                              : 'Auto (narration)'}
                           </span>
                         )}
 
@@ -574,30 +597,58 @@ export default function SchedulesPage() {
                   {(() => {
                     const totalBytes = selectedItems.reduce((sum, it) => sum + (media.find((x) => x.id === it.mediaId)?.size || 0), 0);
                     const totalMb = totalBytes / (1024 * 1024);
-                    const imageCount = selectedItems.filter((it) => media.find((x) => x.id === it.mediaId)?.type === 'IMAGE').length;
+                    const knownVideoSec = selectedItems.reduce((sum, it) => {
+                      const m = media.find((x) => x.id === it.mediaId);
+                      return m?.type === 'VIDEO' && m.durationSec ? sum + m.durationSec : sum;
+                    }, 0);
+                    const missingVideoDurationCount = selectedItems.filter((it) => {
+                      const m = media.find((x) => x.id === it.mediaId);
+                      return m?.type === 'VIDEO' && !m.durationSec;
+                    }).length;
                     const totalImageSec = selectedItems.reduce((sum, it) => {
                       const m = media.find((x) => x.id === it.mediaId);
                       return m?.type === 'IMAGE' ? sum + (it.durationSec ?? 10) : sum;
                     }, 0);
+                    const totalContentSec = knownVideoSec + totalImageSec;
                     const windowMins = getWindowMinutes(startTime, endTime, isSameDayOrRecurring);
+                    const windowSec = windowMins !== null ? windowMins * 60 : null;
+                    const exceedsWindow = windowSec !== null && totalContentSec > windowSec;
+                    const loopCount = windowSec !== null && totalContentSec > 0 && !exceedsWindow
+                      ? (windowSec / totalContentSec)
+                      : null;
                     const isLarge = totalMb > 500;
+                    const hasWarning = isLarge || exceedsWindow;
                     return (
-                      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px] font-data border ${isLarge ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-void/60 border-edge text-text-dim'}`}>
+                      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px] font-data border ${hasWarning ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-void/60 border-edge text-text-dim'}`}>
                         <div className="flex flex-wrap items-center gap-3">
                           <span><strong>{selectedItems.length}</strong> item{selectedItems.length !== 1 ? 's' : ''}</span>
                           <span>Size: <strong>{formatBytesMb(totalBytes)}</strong></span>
-                          {imageCount > 0 && (
-                            <span>Slides: <strong>{totalImageSec}s</strong> total</span>
+                          {totalContentSec > 0 && (
+                            <span>
+                              Total Content Length: <strong>{formatTotalSec(totalContentSec)}{missingVideoDurationCount > 0 ? '+' : ''}</strong>
+                            </span>
                           )}
                           {windowMins !== null && (
                             <span>Schedule Duration: <strong>{formatDurationMins(windowMins)}</strong></span>
                           )}
+                          {loopCount !== null && (
+                            <span className="text-emerald-700 font-semibold">
+                              ~{loopCount >= 10 ? Math.round(loopCount) : loopCount.toFixed(1)} loops{missingVideoDurationCount > 0 ? ' max' : ''}
+                            </span>
+                          )}
                         </div>
-                        {isLarge && (
-                          <span className="font-semibold text-amber-700">
-                            Large playlist (&gt;500 MB) — verify TV storage
-                          </span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {exceedsWindow && windowMins !== null && (
+                            <span className="font-semibold text-amber-800">
+                              Content ({formatTotalSec(totalContentSec)}) exceeds Schedule Duration ({formatDurationMins(windowMins)}) — later items won't play
+                            </span>
+                          )}
+                          {isLarge && (
+                            <span className="font-semibold text-amber-700">
+                              Large playlist (&gt;500 MB) — verify TV storage
+                            </span>
+                          )}
+                        </div>
                       </div>
                     );
                   })()}
@@ -676,6 +727,11 @@ export default function SchedulesPage() {
               const primaryMedia = playlistItems[0]?.media || s.media;
               const isExpanded = expandedScheduleIds.has(s.id);
               const extraCount = Math.max(0, playlistItems.length - 1);
+              const totalPlaylistSec = playlistItems.reduce((sum, it) => {
+                if (it.media?.type === 'IMAGE') return sum + (it.durationSec ?? 10);
+                if (it.media?.type === 'VIDEO' && it.media.durationSec) return sum + it.media.durationSec;
+                return sum;
+              }, 0);
               return (
               <tr key={s.id}>
                 <td>
@@ -691,7 +747,7 @@ export default function SchedulesPage() {
                         <Icon name={mediaTypeIcon(primaryMedia?.type)} className="text-sm" />
                       </button>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className="font-medium text-text-prime truncate max-w-[180px] hover:text-cyan transition-colors cursor-pointer"
                             onClick={() => primaryMedia && setPreviewMedia(primaryMedia)}
@@ -705,15 +761,19 @@ export default function SchedulesPage() {
                               className="text-[10px] font-semibold font-data px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0"
                               title="Show/hide full playback order"
                             >
-                              +{extraCount} more ({playlistItems.length})
+                              +{extraCount} more ({playlistItems.length}){totalPlaylistSec > 0 ? ` · ${formatTotalSec(totalPlaylistSec)}` : ''}
                             </button>
                           )}
                         </div>
-                        <div className="text-[10px] text-text-dim font-data truncate max-w-[240px]">
+                        <div className="text-[10px] text-text-dim font-data truncate max-w-[260px]">
                           {primaryMedia?.category?.name && primaryMedia?.contentType?.name
                             ? `${primaryMedia.category.name} / ${primaryMedia.contentType.name}`
                             : (primaryMedia?.category?.name || primaryMedia?.contentType?.name || primaryMedia?.filename)}
-                          {playlistItems[0]?.durationSec ? ` · ${playlistItems[0].durationSec}s` : ''}
+                          {playlistItems[0]?.durationSec
+                            ? ` · ${playlistItems[0].durationSec}s`
+                            : (extraCount === 0 && primaryMedia?.type === 'VIDEO' && primaryMedia.durationSec
+                              ? ` · ${formatDurationClock(primaryMedia.durationSec)}`
+                              : '')}
                         </div>
                       </div>
                     </div>
@@ -730,6 +790,8 @@ export default function SchedulesPage() {
                             <span className="truncate max-w-[200px]">{it.media?.contentName || it.media?.filename}</span>
                             {it.durationSec ? (
                               <span className="font-data text-[10px] px-1 rounded bg-plate border border-edge shrink-0">{it.durationSec}s</span>
+                            ) : it.media?.type === 'VIDEO' && it.media.durationSec ? (
+                              <span className="font-data text-[10px] px-1 rounded bg-plate border border-edge shrink-0">{formatDurationClock(it.media.durationSec)}</span>
                             ) : (
                               <span className="font-data text-[10px] text-text-dim/70 shrink-0">{it.media?.type}</span>
                             )}

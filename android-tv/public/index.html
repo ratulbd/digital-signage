@@ -529,6 +529,44 @@
       border-left: 3px solid #ef4444;
     }
 
+    /* Brand Logo Watermark (Top-Left Frosted Pill) */
+    #brand-logo {
+      position: absolute;
+      top: 18px;
+      left: 20px;
+      z-index: 45;
+      pointer-events: none;
+      background: rgba(255, 255, 255, 0.45);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      border-radius: 12px;
+      padding: 6px 12px;
+      opacity: 0.82;
+      display: flex;
+      align-items: center;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18);
+    }
+
+    #brand-logo img {
+      height: 28px;
+      width: auto;
+      display: block;
+    }
+
+    #device-info .divider {
+      width: 1px;
+      height: 12px;
+      background: rgba(255, 255, 255, 0.25);
+      margin: 0 2px;
+    }
+
+    #device-info #device-info-clock {
+      color: #38bdf8;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
     /* Device Info Panel */
     #device-info {
       position: absolute;
@@ -839,10 +877,17 @@
     <span id="status-text">Connecting...</span>
   </div>
 
-  <!-- Device Info (subcenter + re-pair) -->
+  <!-- Brand Logo Watermark (top-left) -->
+  <div id="brand-logo">
+    <img src="logo.png" alt="Metal">
+  </div>
+
+  <!-- Device Info (subcenter + live clock + re-pair) -->
   <div id="device-info">
     <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1; font-size: 14px;">location_on</span>
     <span id="device-info-subcenter">—</span>
+    <span class="divider"></span>
+    <span id="device-info-clock">--:--:--</span>
     <button id="device-info-repair" title="Re-pair device">
       <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1; font-size: 14px;">refresh</span>
     </button>

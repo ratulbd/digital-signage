@@ -38,6 +38,7 @@ import {
   setTunnelUrl,
 } from '../services/s3'
 import { transcodeForTV } from '../services/transcode'
+import { extractAndSaveMediaDuration } from '../services/mediaDuration'
 import { ioInstance } from '../services/socket'
 
 const router = Router()
@@ -546,6 +547,9 @@ router.post('/confirm-upload', authMiddleware, async (req: AuthRequest, res) => 
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
     // Background TV transcoding for videos and PowerPoint presentations (handled by VM worker when WORKER_HMAC_SECRET is set)
+    if (type === MEDIA_TYPES.VIDEO) {
+      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+    }
     if (!process.env.WORKER_HMAC_SECRET && (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(safeFilename))) {
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
@@ -684,6 +688,7 @@ router.post('/multipart/complete', authMiddleware, async (req: AuthRequest, res)
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
     if (type === MEDIA_TYPES.VIDEO) {
+      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
 
@@ -853,6 +858,7 @@ router.post('/upload-chunk/finalize', authMiddleware, async (req: AuthRequest, r
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
     if (type === MEDIA_TYPES.VIDEO) {
+      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
 
@@ -967,6 +973,9 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
     }
 
     // Trigger TV-optimized transcoding in background for videos and PowerPoint presentations
+    if (type === MEDIA_TYPES.VIDEO) {
+      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+    }
     if (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(filename)) {
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }

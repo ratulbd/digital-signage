@@ -258,10 +258,12 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private val hidePillRunnable = Runnable {
+        // Keep subcenter name & live clock permanently visible in top-right corner at all times
+        deviceInfoPill.visibility = View.VISIBLE
         if (schedule.isNotEmpty() || (isOverrideActive && overrideItem != null)) {
             deviceInfoPill.animate()
-                .alpha(0f)
-                .setDuration(800L)
+                .alpha(0.88f)
+                .setDuration(400L)
                 .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
                 .start()
         }
@@ -269,8 +271,12 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun showPillTemporarily(durationMs: Long = 5000L) {
         handler.removeCallbacks(hidePillRunnable)
-        deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
-        handler.postDelayed(hidePillRunnable, durationMs)
+        deviceInfoPill.visibility = View.VISIBLE
+        deviceInfoPill.animate().cancel()
+        deviceInfoPill.animate().alpha(1f).setDuration(250L).start()
+        if (schedule.isNotEmpty() || (isOverrideActive && overrideItem != null)) {
+            handler.postDelayed(hidePillRunnable, durationMs)
+        }
     }
 
     private fun setupUiInteractions() {
@@ -1142,10 +1148,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             stopAllPlayback()
         }
         handler.removeCallbacks(hidePillRunnable)
-        if (deviceInfoPill.alpha < 1f || deviceInfoPill.visibility != View.VISIBLE) {
+        if (deviceInfoPill.alpha < 0.88f || deviceInfoPill.visibility != View.VISIBLE) {
             deviceInfoPill.visibility = View.VISIBLE
             deviceInfoPill.animate().cancel()
-            deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
+            deviceInfoPill.animate().alpha(1f).setDuration(250L).start()
         }
         if (infoTitle.text.toString() != title) infoTitle.text = title
         if (infoSubtitle.text.toString() != subtitle) infoSubtitle.text = subtitle

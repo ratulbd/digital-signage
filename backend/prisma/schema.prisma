@@ -99,6 +99,7 @@ model Media {
   tvUrl         String?        // TV-optimized video URL
   type          String         @default("IMAGE")
   size          Int
+  durationSec   Int?           // Video duration in seconds (extracted via ffprobe)
   uploadedBy    String
   uploader      User           @relation(fields: [uploadedBy], references: [id], onDelete: Cascade)
   // Visibility: who published it as public (COMPANY | CIRCLE | SUBCENTER)
