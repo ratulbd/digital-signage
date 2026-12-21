@@ -853,6 +853,9 @@ class TVPlayer {
           ...item,
           url: this.rewriteLocalhostUrl(item.url)
         }));
+        try {
+          safeStorage.setItem('cachedSchedule', JSON.stringify(this.schedule));
+        } catch (e) {}
         console.log('Schedule loaded:', this.schedule.length, 'items');
         return;
       }
@@ -882,6 +885,15 @@ class TVPlayer {
     } catch (e) {
       console.warn('Fallback schedule fetch failed, using cached/local content');
       this.offlineMode = true;
+      if (!this.schedule || this.schedule.length === 0) {
+        try {
+          const cached = JSON.parse(safeStorage.getItem('cachedSchedule') || '[]');
+          if (Array.isArray(cached) && cached.length > 0) {
+            this.schedule = cached;
+            console.log('Restored cached schedule:', this.schedule.length, 'items');
+          }
+        } catch (err) {}
+      }
     }
   }
 
@@ -1315,11 +1327,15 @@ class TVPlayer {
         this.reportPlayback('ended', media, false);
         setTimeout(() => this.nextItem(), 1000);
       };
+      const imgDurationMs =
+        media.durationSec && Number(media.durationSec) >= 3 && Number(media.durationSec) <= 3600
+          ? Number(media.durationSec) * 1000
+          : IMAGE_DURATION_MS;
       this.imageTimer = setTimeout(() => {
         this.consecutiveErrors = 0;
         this.reportPlayback('ended', media, true);
         this.nextItem();
-      }, IMAGE_DURATION_MS);
+      }, imgDurationMs);
     }
 
     // Preload next item and ensure playback guard is running
@@ -1478,8 +1494,8 @@ class TVPlayer {
     } else {
       const fresh = this.getActivePlaylist();
       if (fresh.length > 0) {
-        const changed = fresh.length !== this.playlist.length ||
-          JSON.stringify(fresh[0]) !== JSON.stringify(this.playlist[0]);
+        const sig = (list) => list.map((i) => `${i.mediaId || i.id}:${i.durationSec || ''}`).join('|');
+        const changed = sig(fresh) !== sig(this.playlist);
         if (changed) {
           this.playlist = fresh;
           this.currentIndex = 0;

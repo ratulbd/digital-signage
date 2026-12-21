@@ -1333,10 +1333,20 @@ const handleMediaDelete = async (req: AuthRequest, res: any) => {
       return res.status(403).json({ error: 'Forbidden: cannot delete media outside your company' })
     }
 
-    // Check for dependent schedules
-    const scheduleCount = await prisma.scheduleItem.count({
-      where: { mediaId: id },
+    // Check for dependent schedules (legacy mediaId OR ScheduleMediaItem playlist entries)
+    const dependentSchedules = await prisma.scheduleItem.findMany({
+      where: {
+        OR: [
+          { mediaId: id },
+          { items: { some: { mediaId: id } } },
+        ],
+      },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' } },
+        deviceIds: { select: { id: true } },
+      },
     })
+    const scheduleCount = dependentSchedules.length
     if (scheduleCount > 0) {
       const force = req.query.force === 'true'
       if (!force) {
@@ -1346,8 +1356,40 @@ const handleMediaDelete = async (req: AuthRequest, res: any) => {
           canForceDelete: true,
         })
       }
-      // Force delete: remove all schedule references first
-      await prisma.scheduleItem.deleteMany({ where: { mediaId: id } })
+      // Force delete: remove only this media slot from multi-item schedules; delete schedule only if last item
+      const affectedDeviceIds = new Set<string>()
+      await prisma.$transaction(async (tx) => {
+        for (const sched of dependentSchedules) {
+          for (const d of sched.deviceIds) affectedDeviceIds.add(d.id)
+          const remaining = sched.items.filter((it) => it.mediaId !== id)
+          if (remaining.length > 0) {
+            await tx.scheduleMediaItem.deleteMany({
+              where: { scheduleId: sched.id, mediaId: id },
+            })
+            for (let idx = 0; idx < remaining.length; idx++) {
+              if (remaining[idx].sortOrder !== idx) {
+                await tx.scheduleMediaItem.update({
+                  where: { id: remaining[idx].id },
+                  data: { sortOrder: idx },
+                })
+              }
+            }
+            if (sched.mediaId === id) {
+              await tx.scheduleItem.update({
+                where: { id: sched.id },
+                data: { mediaId: remaining[0].mediaId },
+              })
+            }
+          } else {
+            await tx.scheduleItem.delete({ where: { id: sched.id } })
+          }
+        }
+      })
+      if (ioInstance) {
+        for (const dId of affectedDeviceIds) {
+          ioInstance.to(`device:${dId}`).emit('SYNC_CONTENT')
+        }
+      }
     }
 
     await logAction({

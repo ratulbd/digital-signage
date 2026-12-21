@@ -17,6 +17,7 @@ object MediaCacheManager {
     private const val TAG = "MediaCacheManager"
     private const val CACHE_DIR_NAME = "media_cache"
     private const val BUFFER_SIZE = 256 * 1024 // 256 KB chunks for high throughput over high-latency links
+    private const val MIN_FREE_SPACE_BYTES = 300L * 1024L * 1024L // Keep >= 300 MB free on low-storage TV boxes
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -34,6 +35,17 @@ object MediaCacheManager {
             dir.mkdirs()
         }
         return dir
+    }
+
+    fun hasEnoughSpace(context: Context, requiredBytes: Long): Boolean {
+        return try {
+            val usable = getCacheDirectory(context).usableSpace
+            val needed = requiredBytes.coerceAtLeast(0L) + MIN_FREE_SPACE_BYTES
+            usable >= needed
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to inspect usable storage space", e)
+            true
+        }
     }
 
     fun getCachedFile(context: Context, item: ScheduleItem): File {
@@ -75,6 +87,12 @@ object MediaCacheManager {
         val url = item.url
         if (url.isNullOrBlank()) {
             Log.e(TAG, "Cannot download: URL is null for media $mediaId")
+            return@withContext null
+        }
+
+        // Pre-flight free space check using known file size metadata
+        if (!hasEnoughSpace(context, item.size ?: 0L)) {
+            Log.w(TAG, "Skipping cache for $mediaId: insufficient free storage (< ${MIN_FREE_SPACE_BYTES / (1024 * 1024)} MB buffer)")
             return@withContext null
         }
 
@@ -122,6 +140,12 @@ object MediaCacheManager {
                 body.contentLength()
             } else {
                 item.size ?: -1L
+            }
+
+            if (contentLength > 0L && !hasEnoughSpace(context, contentLength)) {
+                Log.w(TAG, "Aborting cache for $mediaId ($contentLength bytes): insufficient free storage")
+                response.close()
+                return@withContext null
             }
 
             var totalBytesRead = 0L

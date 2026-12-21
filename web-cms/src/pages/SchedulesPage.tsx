@@ -62,6 +62,28 @@ const formatDateDisplay = (dateStr?: string | null) => {
   return `${monthName} ${parts[2]}, ${parts[0]}`;
 };
 
+const formatBytesMb = (bytes?: number | null) => {
+  if (!bytes || bytes <= 0) return '—';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${mb.toFixed(0)} MB` : `${mb.toFixed(1)} MB`;
+};
+
+const getWindowMinutes = (startTime?: string | null, endTime?: string | null, isSameDayOrRec = true) => {
+  if (!isSameDayOrRec || !startTime || !endTime || !startTime.includes(':') || !endTime.includes(':')) return null;
+  const [sh, sm] = startTime.split(':').map(Number);
+  const [eh, em] = endTime.split(':').map(Number);
+  if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) return null;
+  const diff = (eh * 60 + em) - (sh * 60 + sm);
+  return diff > 0 ? diff : null;
+};
+
+const mediaTypeIcon = (type?: string | null) => {
+  const t = String(type || '').toUpperCase();
+  if (t === 'VIDEO') return 'movie';
+  if (t === 'IMAGE') return 'image';
+  return 'description';
+};
+
 export default function SchedulesPage() {
   const { user } = useAuth();
   const isCentralAdmin = user?.role === 'CENTRAL_ADMIN';
@@ -77,7 +99,9 @@ export default function SchedulesPage() {
   const [editingSchedule, setEditingSchedule] = useState<Schedule | null>(null);
   const [previewMedia, setPreviewMedia] = useState<MediaItem | null>(null);
 
-  const [mediaId, setMediaId] = useState('');
+  const [selectedItems, setSelectedItems] = useState<Array<{ mediaId: string; durationSec: number | null }>>([]);
+  const [pickerMediaId, setPickerMediaId] = useState('');
+  const [expandedScheduleIds, setExpandedScheduleIds] = useState<Set<string>>(new Set());
   const [tier, setTier] = useState<ScheduleTier>('TIER_3');
   const [deviceIds, setDeviceIds] = useState<string[]>([]);
   const [startDate, setStartDate] = useState('');
@@ -121,7 +145,8 @@ export default function SchedulesPage() {
     const endDateObj = new Date(now.getTime() + 3 * 60000);
     const end = `${pad(endDateObj.getHours())}:${pad(endDateObj.getMinutes())}`;
 
-    setMediaId('');
+    setSelectedItems([]);
+    setPickerMediaId('');
     setTier('TIER_3');
     setDeviceIds([]);
     setStartDate(today);
@@ -175,6 +200,25 @@ export default function SchedulesPage() {
   };
 
   const validateWindow = () => {
+    if (selectedItems.length === 0) {
+      setError('Select at least one media item for this schedule');
+      return false;
+    }
+    const invalidImg = selectedItems.find((it) => {
+      const m = media.find((x) => x.id === it.mediaId);
+      if (m?.type === 'IMAGE' && it.durationSec !== null) {
+        return !Number.isInteger(it.durationSec) || it.durationSec < 3 || it.durationSec > 3600;
+      }
+      return false;
+    });
+    if (invalidImg) {
+      setError('Image display duration must be between 3 and 3600 seconds');
+      return false;
+    }
+    if (deviceIds.length === 0) {
+      setError('Select at least one target device');
+      return false;
+    }
     if (startDate && endDate && endDate < startDate) {
       setError('End date cannot be earlier than start date');
       return false;
@@ -186,12 +230,64 @@ export default function SchedulesPage() {
     return true;
   };
 
+  const addMediaToQueue = (id: string) => {
+    if (!id) return;
+    setPickerMediaId('');
+    if (selectedItems.some((it) => it.mediaId === id)) return;
+    const item = media.find((m) => m.id === id);
+    const defaultDuration = item?.type === 'IMAGE' ? 10 : null;
+    setSelectedItems((prev) => [...prev, { mediaId: id, durationSec: defaultDuration }]);
+    setError('');
+  };
+
+  const moveQueueItem = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= selectedItems.length) return;
+    setSelectedItems((prev) => {
+      const next = [...prev];
+      const tmp = next[index];
+      next[index] = next[target];
+      next[target] = tmp;
+      return next;
+    });
+  };
+
+  const removeQueueItem = (id: string) => {
+    setSelectedItems((prev) => prev.filter((it) => it.mediaId !== id));
+  };
+
+  const updateItemDuration = (id: string, val: string) => {
+    const parsed = val === '' ? null : Math.round(Number(val));
+    setSelectedItems((prev) =>
+      prev.map((it) => (it.mediaId === id ? { ...it, durationSec: parsed !== null && !isNaN(parsed) ? parsed : null } : it))
+    );
+  };
+
+  const toggleExpandSchedule = (id: string) => {
+    setExpandedScheduleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateWindow()) return;
     setSaving(true);
     try {
-      await api.post('/schedules', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
+      await api.post('/schedules', {
+        mediaId: selectedItems[0].mediaId,
+        mediaItems: selectedItems,
+        tier,
+        deviceIds,
+        startDate,
+        endDate,
+        startTime,
+        endTime,
+        isRecurring,
+      });
       loadData();
       setShowForm(false);
     } catch (err: any) {
@@ -207,7 +303,17 @@ export default function SchedulesPage() {
     if (!validateWindow()) return;
     setSaving(true);
     try {
-      await api.post('/schedules/' + editingSchedule.id + '/update', { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring });
+      await api.post('/schedules/' + editingSchedule.id + '/update', {
+        mediaId: selectedItems[0].mediaId,
+        mediaItems: selectedItems,
+        tier,
+        deviceIds,
+        startDate,
+        endDate,
+        startTime,
+        endTime,
+        isRecurring,
+      });
       loadData();
       setShowForm(false);
     } catch (err: any) {
@@ -229,7 +335,27 @@ export default function SchedulesPage() {
 
   const openEditForm = (schedule: Schedule) => {
     setEditingSchedule(schedule);
-    setMediaId(schedule.mediaId);
+    if (Array.isArray(schedule.items) && schedule.items.length > 0) {
+      setSelectedItems(
+        [...schedule.items]
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((it) => ({
+            mediaId: it.mediaId,
+            durationSec:
+              it.durationSec ?? (it.media?.type === 'IMAGE' ? 10 : null),
+          }))
+      );
+    } else if (schedule.mediaId) {
+      setSelectedItems([
+        {
+          mediaId: schedule.mediaId,
+          durationSec: schedule.media?.type === 'IMAGE' ? 10 : null,
+        },
+      ]);
+    } else {
+      setSelectedItems([]);
+    }
+    setPickerMediaId('');
     setTier(schedule.tier);
     setDeviceIds(schedule.deviceIds || []);
     setStartDate(schedule.startDate ? schedule.startDate.slice(0, 10) : '');
@@ -287,18 +413,33 @@ export default function SchedulesPage() {
 
             <div className="grid gap-5 md:grid-cols-2">
               <div>
-                <label className="aether-label">Media</label>
+                <label className="aether-label">Add Content to Playlist (No Duplicates)</label>
                 <Select
-                  value={mediaId}
-                  onChange={setMediaId}
-                  options={Array.isArray(media) ? media.map((m) => ({
-                    value: m.id,
-                    label: m.contentName || m.filename,
-                    sublabel: m.category?.name && m.contentType?.name
-                      ? `${m.category.name} / ${m.contentType.name}`
-                      : (m.category?.name || m.contentType?.name || ''),
-                  })) : []}
-                  placeholder="Select media"
+                  value={pickerMediaId}
+                  onChange={addMediaToQueue}
+                  options={Array.isArray(media)
+                    ? media
+                        .filter((m) => !selectedItems.some((it) => it.mediaId === m.id))
+                        .map((m) => ({
+                          value: m.id,
+                          label: m.contentName || m.filename,
+                          sublabel: [
+                            m.type,
+                            m.category?.name && m.contentType?.name
+                              ? `${m.category.name} / ${m.contentType.name}`
+                              : (m.category?.name || m.contentType?.name || ''),
+                            formatBytesMb(m.size),
+                            m.isPublic ? 'Public' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · '),
+                        }))
+                    : []}
+                  placeholder={
+                    selectedItems.length > 0 && media.length === selectedItems.length
+                      ? 'All available media added'
+                      : 'Select media to append...'
+                  }
                 />
               </div>
               <div>
@@ -313,6 +454,148 @@ export default function SchedulesPage() {
                   ]}
                 />
               </div>
+            </div>
+
+            {/* Ordered Playback Queue */}
+            <div className="mt-5">
+              <div className="flex items-center justify-between mb-2">
+                <label className="aether-label !mb-0">
+                  Playback Sequence ({selectedItems.length} item{selectedItems.length !== 1 ? 's' : ''})
+                </label>
+                {selectedItems.length > 1 && (
+                  <span className="text-[11px] font-data text-text-dim">
+                    Plays 1 &rarr; {selectedItems.length} &amp; repeats while time remains
+                  </span>
+                )}
+              </div>
+
+              {selectedItems.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-edge bg-void/40 px-4 py-5 text-center text-xs text-text-dim font-data">
+                  Pick one or more media items above to build the schedule playlist.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {selectedItems.map((entry, idx) => {
+                    const m = media.find((x) => x.id === entry.mediaId);
+                    const isImage = m?.type === 'IMAGE';
+                    const isVideo = m?.type === 'VIDEO';
+                    return (
+                      <div
+                        key={entry.mediaId}
+                        className="flex flex-wrap items-center gap-3 rounded-xl border border-edge bg-white px-3 py-2.5 shadow-xs"
+                      >
+                        <span className="w-6 h-6 rounded-full bg-plate text-text-prime text-[11px] font-bold font-data flex items-center justify-center shrink-0 border border-edge">
+                          {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => m && setPreviewMedia(m)}
+                          className="w-8 h-8 rounded-lg bg-void flex items-center justify-center text-cyan border border-edge hover:border-cyan transition-colors shrink-0"
+                          title="Preview Media"
+                        >
+                          <Icon name={mediaTypeIcon(m?.type)} className="text-sm" />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-text-prime truncate">
+                            {m?.contentName || m?.filename || 'Unknown media'}
+                          </div>
+                          <div className="text-[11px] text-text-dim font-data truncate">
+                            {[
+                              m?.type || 'MEDIA',
+                              m?.category?.name && m?.contentType?.name
+                                ? `${m.category.name} / ${m.contentType.name}`
+                                : (m?.category?.name || m?.contentType?.name || ''),
+                              formatBytesMb(m?.size),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+
+                        {isImage ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] text-text-dim font-data">Duration</span>
+                            <input
+                              type="number"
+                              min={3}
+                              max={3600}
+                              value={entry.durationSec ?? 10}
+                              onChange={(e) => updateItemDuration(entry.mediaId, e.target.value)}
+                              className="aether-input !w-20 !py-1 !px-2 text-xs font-data text-center"
+                            />
+                            <span className="text-[11px] text-text-dim font-data">sec</span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-data px-2 py-1 rounded-md bg-plate text-text-dim border border-edge shrink-0">
+                            {isVideo ? 'Auto (full video)' : 'Auto (narration)'}
+                          </span>
+                        )}
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveQueueItem(idx, -1)}
+                            className="aether-btn-icon !w-7 !h-7 disabled:opacity-30"
+                            title="Move Up"
+                          >
+                            <Icon name="arrow_upward" className="text-sm" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === selectedItems.length - 1}
+                            onClick={() => moveQueueItem(idx, 1)}
+                            className="aether-btn-icon !w-7 !h-7 disabled:opacity-30"
+                            title="Move Down"
+                          >
+                            <Icon name="arrow_downward" className="text-sm" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeQueueItem(entry.mediaId)}
+                            className="aether-btn-icon alert !w-7 !h-7"
+                            title="Remove"
+                          >
+                            <Icon name="close" className="text-sm" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Summary bar */}
+                  {(() => {
+                    const totalBytes = selectedItems.reduce((sum, it) => sum + (media.find((x) => x.id === it.mediaId)?.size || 0), 0);
+                    const totalMb = totalBytes / (1024 * 1024);
+                    const imageCount = selectedItems.filter((it) => media.find((x) => x.id === it.mediaId)?.type === 'IMAGE').length;
+                    const totalImageSec = selectedItems.reduce((sum, it) => {
+                      const m = media.find((x) => x.id === it.mediaId);
+                      return m?.type === 'IMAGE' ? sum + (it.durationSec ?? 10) : sum;
+                    }, 0);
+                    const windowMins = getWindowMinutes(startTime, endTime, isSameDayOrRecurring);
+                    const isLarge = totalMb > 500;
+                    return (
+                      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px] font-data border ${isLarge ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-void/60 border-edge text-text-dim'}`}>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span><strong>{selectedItems.length}</strong> item{selectedItems.length !== 1 ? 's' : ''}</span>
+                          <span>Size: <strong>{formatBytesMb(totalBytes)}</strong></span>
+                          {imageCount > 0 && (
+                            <span>Slides: <strong>{totalImageSec}s</strong> total</span>
+                          )}
+                          {windowMins !== null && (
+                            <span>Window: <strong>{windowMins}m</strong></span>
+                          )}
+                        </div>
+                        {isLarge && (
+                          <span className="font-semibold text-amber-700">
+                            Large playlist (&gt;500 MB) — verify TV storage
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
 
             <div className="grid gap-5 md:grid-cols-2 mt-5">
@@ -376,27 +659,77 @@ export default function SchedulesPage() {
             </tr>
           </thead>
           <tbody>
-            {schedules.map(s => (
+            {schedules.map(s => {
+              const playlistItems =
+                Array.isArray(s.items) && s.items.length > 0
+                  ? [...s.items].sort((a, b) => a.sortOrder - b.sortOrder)
+                  : s.media
+                    ? [{ id: `${s.id}:0`, mediaId: s.mediaId, sortOrder: 0, durationSec: null, media: s.media }]
+                    : [];
+              const primaryMedia = playlistItems[0]?.media || s.media;
+              const isExpanded = expandedScheduleIds.has(s.id);
+              const extraCount = Math.max(0, playlistItems.length - 1);
+              return (
               <tr key={s.id}>
                 <td>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={!s.media}
-                      onClick={() => s.media && setPreviewMedia(s.media)}
-                      className="w-8 h-8 rounded-md bg-void flex items-center justify-center text-cyan border border-edge hover:border-cyan hover:scale-105 transition-all disabled:opacity-50 disabled:pointer-events-none"
-                      title={s.media ? "Preview Media" : undefined}
-                    >
-                      <Icon name="movie" className="text-sm" />
-                    </button>
-                    <div className="min-w-0 cursor-pointer" onClick={() => s.media && setPreviewMedia(s.media)}>
-                      <div className="font-medium text-text-prime truncate max-w-[180px] hover:text-cyan transition-colors">{s.media?.contentName || s.media?.filename}</div>
-                      <div className="text-[10px] text-text-dim font-data truncate max-w-[180px]">
-                        {s.media?.category?.name && s.media?.contentType?.name
-                          ? `${s.media.category.name} / ${s.media.contentType.name}`
-                          : (s.media?.category?.name || s.media?.contentType?.name || s.media?.filename)}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={!primaryMedia}
+                        onClick={() => primaryMedia && setPreviewMedia(primaryMedia)}
+                        className="w-8 h-8 rounded-md bg-void flex items-center justify-center text-cyan border border-edge hover:border-cyan hover:scale-105 transition-all disabled:opacity-50 disabled:pointer-events-none shrink-0"
+                        title={primaryMedia ? "Preview Media" : undefined}
+                      >
+                        <Icon name={mediaTypeIcon(primaryMedia?.type)} className="text-sm" />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="font-medium text-text-prime truncate max-w-[180px] hover:text-cyan transition-colors cursor-pointer"
+                            onClick={() => primaryMedia && setPreviewMedia(primaryMedia)}
+                          >
+                            {primaryMedia?.contentName || primaryMedia?.filename}
+                          </span>
+                          {extraCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandSchedule(s.id)}
+                              className="text-[10px] font-semibold font-data px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0"
+                              title="Show/hide full playback order"
+                            >
+                              +{extraCount} more ({playlistItems.length})
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-text-dim font-data truncate max-w-[240px]">
+                          {primaryMedia?.category?.name && primaryMedia?.contentType?.name
+                            ? `${primaryMedia.category.name} / ${primaryMedia.contentType.name}`
+                            : (primaryMedia?.category?.name || primaryMedia?.contentType?.name || primaryMedia?.filename)}
+                          {playlistItems[0]?.durationSec ? ` · ${playlistItems[0].durationSec}s` : ''}
+                        </div>
                       </div>
                     </div>
+                    {isExpanded && playlistItems.length > 1 && (
+                      <div className="ml-11 mt-1 space-y-1 border-l-2 border-edge pl-2.5">
+                        {playlistItems.map((it, i) => (
+                          <button
+                            key={it.id || `${s.id}:${it.mediaId}`}
+                            type="button"
+                            onClick={() => it.media && setPreviewMedia(it.media)}
+                            className="flex items-center gap-2 text-left text-[11px] text-text-dim hover:text-cyan transition-colors w-full"
+                          >
+                            <span className="font-data font-semibold text-text-prime w-4 shrink-0">{i + 1}.</span>
+                            <span className="truncate max-w-[200px]">{it.media?.contentName || it.media?.filename}</span>
+                            {it.durationSec ? (
+                              <span className="font-data text-[10px] px-1 rounded bg-plate border border-edge shrink-0">{it.durationSec}s</span>
+                            ) : (
+                              <span className="font-data text-[10px] text-text-dim/70 shrink-0">{it.media?.type}</span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </td>
                 <td>
@@ -420,7 +753,8 @@ export default function SchedulesPage() {
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {schedules.length === 0 && (
               <tr>
                 <td colSpan={5}>

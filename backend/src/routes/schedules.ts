@@ -8,6 +8,96 @@ import { resolvePublicUrl, isS3Enabled, resolveMediaUrl } from '../services/s3'
 
 const router = Router()
 
+interface ParsedScheduleMediaItem {
+  mediaId: string
+  durationSec: number | null
+}
+
+function parseScheduleMediaItems(body: any): { items: ParsedScheduleMediaItem[]; error?: string } {
+  const rawList: any[] = Array.isArray(body.mediaItems)
+    ? body.mediaItems
+    : body.mediaId
+      ? [{ mediaId: body.mediaId, durationSec: null }]
+      : []
+
+  if (rawList.length === 0) {
+    return { items: [], error: 'At least one media item is required' }
+  }
+
+  const parsed: ParsedScheduleMediaItem[] = []
+  const seen = new Set<string>()
+
+  for (const entry of rawList) {
+    const mediaId = typeof entry === 'string' ? entry.trim() : String(entry?.mediaId || '').trim()
+    if (!mediaId) {
+      return { items: [], error: 'Each media item must include a valid mediaId' }
+    }
+    if (seen.has(mediaId)) {
+      return { items: [], error: 'Duplicate media is not allowed in the same schedule' }
+    }
+    seen.add(mediaId)
+
+    let durationSec: number | null = null
+    if (entry && typeof entry === 'object' && entry.durationSec !== undefined && entry.durationSec !== null && entry.durationSec !== '') {
+      const n = Number(entry.durationSec)
+      if (!Number.isInteger(n) || n < 3 || n > 3600) {
+        return { items: [], error: 'Image duration must be a whole number between 3 and 3600 seconds' }
+      }
+      durationSec = n
+    }
+
+    parsed.push({ mediaId, durationSec })
+  }
+
+  return { items: parsed }
+}
+
+const MEDIA_INCLUDE = {
+  include: {
+    category: { select: { name: true } },
+    contentType: { select: { name: true } },
+  },
+}
+
+const SCHEDULE_INCLUDE = {
+  media: MEDIA_INCLUDE,
+  items: {
+    orderBy: { sortOrder: 'asc' as const },
+    include: {
+      media: MEDIA_INCLUDE,
+    },
+  },
+  deviceIds: true,
+}
+
+function formatScheduleResponse(s: any) {
+  const items =
+    Array.isArray(s.items) && s.items.length > 0
+      ? s.items.filter((it: any) => it.media)
+      : s.media
+        ? [
+            {
+              id: `${s.id}:0`,
+              scheduleId: s.id,
+              mediaId: s.mediaId,
+              sortOrder: 0,
+              durationSec: null,
+              media: s.media,
+            },
+          ]
+        : []
+
+  const primary = items[0]
+  return {
+    ...s,
+    mediaId: primary?.mediaId || s.mediaId,
+    media: primary?.media || s.media,
+    items,
+    devices: s.deviceIds,
+    deviceIds: s.deviceIds?.map((d: any) => d.id) || [],
+  }
+}
+
 // Helper: minimum tier a role can create
 function minTierForRole(role: string): string {
   switch (role) {
@@ -71,25 +161,13 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
 
     const schedules = await prisma.scheduleItem.findMany({
       where,
-      include: {
-        media: {
-          include: {
-            category: { select: { name: true } },
-            contentType: { select: { name: true } },
-          },
-        },
-        deviceIds: true,
-      },
+      include: SCHEDULE_INCLUDE,
       orderBy: { createdAt: 'desc' },
     })
 
     const mapped = schedules
-      .filter((s: any) => s.media)
-      .map((s) => ({
-        ...s,
-        devices: s.deviceIds,
-        deviceIds: s.deviceIds?.map((d: any) => d.id) || [],
-      }))
+      .map(formatScheduleResponse)
+      .filter((s: any) => s.media || s.items.length > 0)
 
     res.json(mapped)
   } catch (err: any) {
@@ -100,10 +178,23 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
 // POST /api/schedules — create schedule
 router.post('/', authMiddleware, async (req: AuthRequest, res) => {
   try {
-    const { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring } = req.body
+    const { tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring } = req.body
+    const { items: mediaItems, error: mediaErr } = parseScheduleMediaItems(req.body)
 
-    if (!mediaId || !tier || !deviceIds || !Array.isArray(deviceIds)) {
-      return res.status(400).json({ error: 'mediaId, tier, and deviceIds[] required' })
+    if (mediaErr) {
+      return res.status(400).json({ error: mediaErr })
+    }
+
+    if (!tier || !deviceIds || !Array.isArray(deviceIds) || deviceIds.length === 0) {
+      return res.status(400).json({ error: 'mediaItems (or mediaId), tier, and non-empty deviceIds[] required' })
+    }
+
+    const mediaRecords = await prisma.media.findMany({
+      where: { id: { in: mediaItems.map((m) => m.mediaId) } },
+      select: { id: true },
+    })
+    if (mediaRecords.length !== mediaItems.length) {
+      return res.status(400).json({ error: 'One or more selected media items do not exist' })
     }
 
     if (isRecurring && (!startTime || !endTime)) {
@@ -181,7 +272,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
 
     const schedule = await prisma.scheduleItem.create({
       data: {
-        mediaId, tier,
+        mediaId: mediaItems[0].mediaId,
+        tier,
         startDate: startDate ? new Date(startDate) : null,
         endDate: endDate ? new Date(endDate) : null,
         startTime: startTime || null,
@@ -192,15 +284,22 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
         companyId,
         circleId,
         deviceIds: { connect: deviceIds.map((id: string) => ({ id })) },
+        items: {
+          create: mediaItems.map((m, idx) => ({
+            mediaId: m.mediaId,
+            sortOrder: idx,
+            durationSec: m.durationSec,
+          })),
+        },
       },
-      include: { media: true, deviceIds: true },
+      include: SCHEDULE_INCLUDE,
     })
 
     await logAction({
       userId: req.user!.id,
       action: 'CREATE_SCHEDULE',
       target: `Schedule:${schedule.id}`,
-      changes: { mediaId, tier, deviceIds },
+      changes: { mediaId: mediaItems[0].mediaId, mediaItems, tier, deviceIds },
       ipAddress: req.ip,
     })
 
@@ -211,11 +310,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    res.status(201).json({
-      ...schedule,
-      devices: schedule.deviceIds,
-      deviceIds: schedule.deviceIds?.map((d: any) => d.id) || [],
-    })
+    res.status(201).json(formatScheduleResponse(schedule))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -225,7 +320,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
 const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
   try {
     const id = req.params.id as string
-    const { mediaId, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring, isActive } = req.body
+    const { mediaId, mediaItems: rawMediaItems, tier, deviceIds, startDate, endDate, startTime, endTime, isRecurring, isActive } = req.body
 
     const existing = await prisma.scheduleItem.findUnique({
       where: { id },
@@ -240,8 +335,41 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
       return res.status(403).json({ error: 'Can only edit your own schedules' })
     }
 
+    let parsedItems: ParsedScheduleMediaItem[] | null = null
+    if (rawMediaItems !== undefined || mediaId !== undefined) {
+      const parsed = parseScheduleMediaItems(req.body)
+      if (parsed.error) {
+        return res.status(400).json({ error: parsed.error })
+      }
+      const mediaRecords = await prisma.media.findMany({
+        where: { id: { in: parsed.items.map((m) => m.mediaId) } },
+        select: { id: true },
+      })
+      if (mediaRecords.length !== parsed.items.length) {
+        return res.status(400).json({ error: 'One or more selected media items do not exist' })
+      }
+      parsedItems = parsed.items
+    }
+
+    const effectiveStartDate = startDate !== undefined ? (startDate ? String(startDate).slice(0, 10) : null) : (existing.startDate ? existing.startDate.toISOString().slice(0, 10) : null)
+    const effectiveEndDate = endDate !== undefined ? (endDate ? String(endDate).slice(0, 10) : null) : (existing.endDate ? existing.endDate.toISOString().slice(0, 10) : null)
+    const effectiveStartTime = startTime !== undefined ? (startTime || null) : existing.startTime
+    const effectiveEndTime = endTime !== undefined ? (endTime || null) : existing.endTime
+    const effectiveRecurring = isRecurring !== undefined ? Boolean(isRecurring) : existing.isRecurring
+
+    if (effectiveRecurring && (!effectiveStartTime || !effectiveEndTime)) {
+      return res.status(400).json({ error: 'Recurring schedules require startTime and endTime' })
+    }
+    if (effectiveStartDate && effectiveEndDate && effectiveEndDate < effectiveStartDate) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date' })
+    }
+    const isSameDayOrRec = !effectiveStartDate || !effectiveEndDate || effectiveStartDate === effectiveEndDate || effectiveRecurring
+    if (effectiveStartTime && effectiveEndTime && isSameDayOrRec && effectiveEndTime <= effectiveStartTime) {
+      return res.status(400).json({ error: 'End time must be after start time' })
+    }
+
     const updateData: any = {}
-    if (mediaId) updateData.mediaId = mediaId
+    if (parsedItems && parsedItems.length > 0) updateData.mediaId = parsedItems[0].mediaId
     if (tier) updateData.tier = tier
     if (startDate !== undefined) updateData.startDate = startDate ? new Date(startDate) : null
     if (endDate !== undefined) updateData.endDate = endDate ? new Date(endDate) : null
@@ -250,43 +378,48 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
     if (isRecurring !== undefined) updateData.isRecurring = isRecurring
     if (isActive !== undefined) updateData.isActive = isActive
     if (deviceIds && Array.isArray(deviceIds)) {
-      updateData.deviceIds = { set: deviceIds.map((id: string) => ({ id })) }
+      updateData.deviceIds = { set: deviceIds.map((dId: string) => ({ id: dId })) }
     }
 
-    const schedule = await prisma.scheduleItem.update({
-      where: { id },
-      data: updateData,
-      include: { media: true, deviceIds: true },
+    const schedule = await prisma.$transaction(async (tx) => {
+      if (parsedItems) {
+        await tx.scheduleMediaItem.deleteMany({ where: { scheduleId: id } })
+        await tx.scheduleMediaItem.createMany({
+          data: parsedItems.map((m, idx) => ({
+            scheduleId: id,
+            mediaId: m.mediaId,
+            sortOrder: idx,
+            durationSec: m.durationSec,
+          })),
+        })
+      }
+      return tx.scheduleItem.update({
+        where: { id },
+        data: updateData,
+        include: SCHEDULE_INCLUDE,
+      })
     })
 
     await logAction({
       userId: req.user!.id,
       action: 'UPDATE_SCHEDULE',
       target: `Schedule:${id}`,
-      changes: updateData,
+      changes: parsedItems ? { ...updateData, mediaItems: parsedItems } : updateData,
       ipAddress: req.ip,
     })
 
-    // Notify affected devices to re-fetch their schedule
-    if (ioInstance && updateData.deviceIds) {
-      const updatedDeviceIds = Array.isArray(updateData.deviceIds.set)
-        ? updateData.deviceIds.set.map((d: any) => typeof d === 'string' ? d : d.id)
-        : []
-      for (const dId of updatedDeviceIds) {
-        ioInstance.to(`device:${dId}`).emit('SYNC_CONTENT')
+    // Notify affected devices to re-fetch their schedule (both previously and newly assigned)
+    if (ioInstance) {
+      const targetDeviceIds = new Set<string>(existing.deviceIds.map((d: any) => d.id))
+      for (const d of schedule.deviceIds) {
+        targetDeviceIds.add(d.id)
       }
-    } else if (ioInstance) {
-      // If deviceIds unchanged, notify existing devices
-      for (const d of existing.deviceIds) {
-        ioInstance.to(`device:${d.id}`).emit('SYNC_CONTENT')
+      for (const dId of targetDeviceIds) {
+        ioInstance.to(`device:${dId}`).emit('SYNC_CONTENT')
       }
     }
 
-    res.json({
-      ...schedule,
-      devices: schedule.deviceIds,
-      deviceIds: schedule.deviceIds?.map((d: any) => d.id) || [],
-    })
+    res.json(formatScheduleResponse(schedule))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -312,7 +445,7 @@ router.post('/:id/toggle', authMiddleware, async (req: AuthRequest, res) => {
     const schedule = await prisma.scheduleItem.update({
       where: { id },
       data: { isActive: !existing.isActive },
-      include: { media: true, deviceIds: true },
+      include: SCHEDULE_INCLUDE,
     })
 
     await logAction({
@@ -330,11 +463,7 @@ router.post('/:id/toggle', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    res.json({
-      ...schedule,
-      devices: schedule.deviceIds,
-      deviceIds: schedule.deviceIds?.map((d: any) => d.id) || [],
-    })
+    res.json(formatScheduleResponse(schedule))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -356,10 +485,16 @@ router.post('/:id/override', authMiddleware, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'deviceIds[] required' })
     }
 
-    const schedule = await prisma.scheduleItem.findUnique({ where: { id } })
+    const schedule = await prisma.scheduleItem.findUnique({
+      where: { id },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' } },
+      },
+    })
     if (!schedule) return res.status(404).json({ error: 'Schedule not found' })
 
-    const media = await prisma.media.findUnique({ where: { id: schedule.mediaId } })
+    const targetMediaId = schedule.items?.[0]?.mediaId || schedule.mediaId
+    const media = await prisma.media.findUnique({ where: { id: targetMediaId } })
     if (!media) return res.status(404).json({ error: 'Media not found' })
 
     // Scope: CIRCLE_ADMIN can only override TIER_3 schedules
@@ -380,7 +515,7 @@ router.post('/:id/override', authMiddleware, async (req: AuthRequest, res) => {
     if (ioInstance) {
       for (const deviceId of deviceIds as string[]) {
         ioInstance.to(`device:${deviceId}`).emit('PLAY_OVERRIDE', {
-          mediaId: schedule.mediaId,
+          mediaId: targetMediaId,
           url: mediaUrl,
           tier: role === ROLES.CIRCLE_ADMIN ? TIERS.TIER_2 : TIERS.TIER_1,
         })

@@ -34,6 +34,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.bumptech.glide.Glide
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -103,6 +105,9 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var heartbeatRunnable: Runnable? = null
     private var imageRunnable: Runnable? = null
     private var guardRunnable: Runnable? = null
+    private var errorRetryRunnable: Runnable? = null
+    private var consecutiveErrors = 0
+    private val gson = Gson()
 
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -122,8 +127,19 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private val TAG = "PlayerActivity"
+    private val PREF_CACHED_SCHEDULE = "cached_raw_schedule_json"
     private val IMAGE_DURATION_MS = 10000L
     private val CROSSFADE_DURATION_MS = 1000L
+    private val ERROR_RETRY_BACKOFF_MS = 10000L
+
+    private fun getImageDurationMs(item: ScheduleItem): Long {
+        val sec = item.durationSec
+        return if (sec != null && sec in 3..3600) sec * 1000L else IMAGE_DURATION_MS
+    }
+
+    private fun playlistSignature(items: List<ScheduleItem>): List<String> {
+        return items.map { "${it.mediaId}:${it.durationSec ?: ""}" }
+    }
 
     // Browser-matched messages
     private val MSG_NO_CONTENT_TITLE = "Waiting for Content"
@@ -155,8 +171,38 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         startPlaylistGuard()
         handler.post(clockRunnable)
 
+        loadCachedScheduleFromPrefs()
+
         lifecycleScope.launch {
             loadSchedule()
+        }
+    }
+
+    private fun loadCachedScheduleFromPrefs() {
+        try {
+            val prefs = getSharedPreferences("tv_prefs", MODE_PRIVATE)
+            val json = prefs.getString(PREF_CACHED_SCHEDULE, null) ?: return
+            if (json.isBlank()) return
+            val type = object : TypeToken<List<ScheduleItem>>() {}.type
+            val cached: List<ScheduleItem> = gson.fromJson(json, type) ?: return
+            if (cached.isNotEmpty()) {
+                rawScheduleItems = cached
+                val active = filterActiveItems(cached)
+                Log.d(TAG, "Restored ${cached.size} cached schedule entries (${active.size} active) from local storage")
+                updateActiveSchedule(active)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to restore cached schedule from prefs", e)
+        }
+    }
+
+    private fun saveCachedScheduleToPrefs(items: List<ScheduleItem>) {
+        try {
+            getSharedPreferences("tv_prefs", MODE_PRIVATE).edit()
+                .putString(PREF_CACHED_SCHEDULE, gson.toJson(items))
+                .apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist schedule cache to prefs", e)
         }
     }
 
@@ -313,6 +359,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     }
 
                     override fun onRenderedFirstFrame() {
+                        consecutiveErrors = 0
                         playerView.animate()
                             .alpha(1f)
                             .setDuration(CROSSFADE_DURATION_MS)
@@ -330,7 +377,16 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         Log.e(TAG, "Player error: ${error.message}")
                         loadingSpinner.visibility = View.GONE
-                        playNext()
+                        errorRetryRunnable?.let { handler.removeCallbacks(it) }
+                        consecutiveErrors++
+                        val delayMs = if (schedule.isNotEmpty() && consecutiveErrors >= schedule.size) {
+                            Log.w(TAG, "All ${schedule.size} scheduled items failed (likely offline/uncached); backing off ${ERROR_RETRY_BACKOFF_MS}ms")
+                            ERROR_RETRY_BACKOFF_MS
+                        } else {
+                            400L
+                        }
+                        errorRetryRunnable = Runnable { playNext() }
+                        handler.postDelayed(errorRetryRunnable!!, delayMs)
                     }
                 })
             }
@@ -445,23 +501,25 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             lastScheduleFetchMs = System.currentTimeMillis()
             val items = ApiClient.fetchSchedule(deviceId, deviceToken)
             rawScheduleItems = items
+            saveCachedScheduleToPrefs(items)
             val active = filterActiveItems(items)
             updateActiveSchedule(active)
 
-            // Limited Storage Management: Aggressively purge cache files not in this schedule
-            val scheduledMediaIds = active.map { it.mediaId }.toSet()
-            MediaCacheManager.pruneUnused(this@PlayerActivity, scheduledMediaIds)
+            // Evict ONLY media no longer referenced by ANY assigned schedule (preserve upcoming & recurring offline caches)
+            val allScheduledMediaIds = items.map { it.mediaId }.toSet()
+            MediaCacheManager.pruneUnused(this@PlayerActivity, allScheduledMediaIds)
 
-            // Pre-cache only active scheduled content in background for zero-buffering playback
-            preloadMedia(active)
+            // Pre-cache active items FIRST, then upcoming scheduled items so offline playback is ready ahead of time
+            preloadMedia(active, items)
         } catch (e: Exception) {
-            Log.e(TAG, "Schedule load failed", e)
+            Log.e(TAG, "Schedule load failed — keeping existing cached schedule", e)
         }
     }
 
-    private fun preloadMedia(items: List<ScheduleItem>) {
+    private fun preloadMedia(activeItems: List<ScheduleItem>, allItems: List<ScheduleItem>) {
         lifecycleScope.launch(Dispatchers.IO) {
-            for (item in items) {
+            val ordered = (activeItems + allItems).distinctBy { it.mediaId }
+            for (item in ordered) {
                 if (item.url.isNullOrBlank()) continue
                 val type = getMediaType(item)
                 if (type == "video" || type == "image") {
@@ -479,8 +537,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val isNowEmpty = active.isEmpty()
 
         if (isNowEmpty && !wasEmpty) {
-            // Schedule strictly ended at this second — halt immediately and transition smoothly
-            MediaCacheManager.pruneUnused(this@PlayerActivity, emptySet())
+            // Schedule strictly ended — stop playback cleanly, but keep cached files on disk for next recurring window
             runOnUiThread {
                 schedule = emptyList()
                 showNoContent(MSG_NO_CONTENT_TITLE, MSG_NO_CONTENT_SUBTITLE)
@@ -490,7 +547,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         if (isNowEmpty && wasEmpty) {
-            // Still empty — update waiting diagnostics
+            // Still empty — update waiting diagnostics without flashing or restarting animations
             runOnUiThread {
                 if (infoContainer.visibility != View.VISIBLE) {
                     showNoContent(MSG_NO_CONTENT_TITLE, MSG_NO_CONTENT_SUBTITLE)
@@ -501,19 +558,23 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         // Active schedule is NOT empty:
-        val playlistChanged = active.map { it.mediaId } != schedule.map { it.mediaId }
+        val playlistChanged = playlistSignature(active) != playlistSignature(schedule)
         val currentMediaExpired = currentMedia != null && active.none { it.mediaId == currentMedia?.mediaId }
 
         if (active.isNotEmpty() && (playlistChanged || currentMediaExpired || currentMedia == null)) {
             Log.d(TAG, "Active schedule updated: ${active.size} items (playlistChanged=$playlistChanged, expired=$currentMediaExpired)")
+            val shouldSeamlessKeepCurrent = playlistChanged && !currentMediaExpired && currentMedia != null && !wasEmpty
             schedule = active
-            // Evict any media no longer in the active schedule
-            val activeIds = active.map { it.mediaId }.toSet()
-            MediaCacheManager.pruneUnused(this@PlayerActivity, activeIds)
             if (!isOverrideActive) {
                 runOnUiThread {
-                    currentIndex = 0
-                    playCurrent()
+                    if (shouldSeamlessKeepCurrent) {
+                        val idx = active.indexOfFirst { it.mediaId == currentMedia?.mediaId }
+                        currentIndex = if (idx >= 0) idx else 0
+                        Log.d(TAG, "Seamless playlist update: keeping current media playing at index $currentIndex")
+                    } else {
+                        currentIndex = 0
+                        playCurrent()
+                    }
                 }
             }
         }
@@ -595,15 +656,19 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val currentTimeStr = timeFmt.format(cal.time)
 
             val upcoming = findUpcomingSchedule()
+            val newTitle: String
+            val newSubtitle: String
             if (upcoming != null) {
                 val (item, timeline) = upcoming
                 val name = item.contentName ?: item.filename ?: "Content"
-                infoTitle.text = "Upcoming Schedule"
-                infoSubtitle.text = "Current Time: $currentTimeStr (BST)\n$timeline:\n$name"
+                newTitle = "Upcoming Schedule"
+                newSubtitle = "Current Time: $currentTimeStr (BST)\n$timeline:\n$name"
             } else {
-                infoTitle.text = MSG_NO_CONTENT_TITLE
-                infoSubtitle.text = "Current Time: $currentTimeStr (BST)\nNo upcoming schedules configured for today"
+                newTitle = MSG_NO_CONTENT_TITLE
+                newSubtitle = "Current Time: $currentTimeStr (BST)\nNo upcoming schedules configured for today"
             }
+            if (infoTitle.text.toString() != newTitle) infoTitle.text = newTitle
+            if (infoSubtitle.text.toString() != newSubtitle) infoSubtitle.text = newSubtitle
         } catch (_: Exception) {}
     }
 
@@ -774,7 +839,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             imageRunnable?.let { handler.removeCallbacks(it) }
             imageRunnable = Runnable { playNext() }
-            handler.postDelayed(imageRunnable!!, IMAGE_DURATION_MS)
+            consecutiveErrors = 0
+            handler.postDelayed(imageRunnable!!, getImageDurationMs(item))
         }
     }
 
@@ -785,7 +851,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (mediaType == "video") {
             playVideo(url)
         } else {
-            playImage(url)
+            playImage(url, getImageDurationMs(item))
         }
     }
 
@@ -834,7 +900,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         player?.playWhenReady = true
     }
 
-    private fun playImage(url: String) {
+    private fun playImage(url: String, durationMs: Long = IMAGE_DURATION_MS) {
         hideTextContainer()
         loadingSpinner.visibility = View.VISIBLE
         playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS)
@@ -852,7 +918,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         imageRunnable?.let { handler.removeCallbacks(it) }
         imageRunnable = Runnable { playNext() }
-        handler.postDelayed(imageRunnable!!, IMAGE_DURATION_MS)
+        consecutiveErrors = 0
+        handler.postDelayed(imageRunnable!!, durationMs)
     }
 
     private fun playNext() {
@@ -1059,6 +1126,8 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         player?.clearMediaItems()
         imageRunnable?.let { handler.removeCallbacks(it) }
         imageRunnable = null
+        errorRetryRunnable?.let { handler.removeCallbacks(it) }
+        errorRetryRunnable = null
         playerView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
         imageView.animate().alpha(0f).setDuration(CROSSFADE_DURATION_MS).start()
         hideTextContainer()
@@ -1068,27 +1137,37 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun showNoContent(title: String, subtitle: String) {
-        stopAllPlayback()
+        val hasActiveMedia = currentMedia != null || player?.isPlaying == true || imageRunnable != null
+        if (hasActiveMedia) {
+            stopAllPlayback()
+        }
         handler.removeCallbacks(hidePillRunnable)
-        deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
-        infoTitle.text = title
-        infoSubtitle.text = subtitle
+        if (deviceInfoPill.alpha < 1f || deviceInfoPill.visibility != View.VISIBLE) {
+            deviceInfoPill.visibility = View.VISIBLE
+            deviceInfoPill.animate().cancel()
+            deviceInfoPill.animate().alpha(1f).setDuration(300L).start()
+        }
+        if (infoTitle.text.toString() != title) infoTitle.text = title
+        if (infoSubtitle.text.toString() != subtitle) infoSubtitle.text = subtitle
+        // Cancel any pending hide animation and clear any stale AnimatorListener so the card never flashes
+        infoContainer.animate().cancel()
+        infoContainer.animate().setListener(null)
+        infoContainer.alpha = 1f
         infoContainer.visibility = View.VISIBLE
-        infoContainer.alpha = 0f
-        infoContainer.animate().alpha(1f).setDuration(600).start()
     }
 
     private fun hideNoContent() {
         hideDownloadProgress()
+        infoContainer.animate().cancel()
+        infoContainer.animate().setListener(null)
         if (infoContainer.visibility == View.VISIBLE) {
             infoContainer.animate()
                 .alpha(0f)
                 .setDuration(400)
-                .setListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        infoContainer.visibility = View.GONE
-                    }
-                }).start()
+                .withEndAction {
+                    infoContainer.visibility = View.GONE
+                    infoContainer.alpha = 1f
+                }.start()
         }
     }
 
@@ -1148,6 +1227,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         heartbeatRunnable?.let { handler.removeCallbacks(it) }
         imageRunnable?.let { handler.removeCallbacks(it) }
         guardRunnable?.let { handler.removeCallbacks(it) }
+        errorRetryRunnable?.let { handler.removeCallbacks(it) }
         handler.removeCallbacks(hidePillRunnable)
         handler.removeCallbacks(clockRunnable)
         updateManager.stopPeriodicChecks()

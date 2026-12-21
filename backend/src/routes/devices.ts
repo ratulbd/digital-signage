@@ -412,16 +412,28 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
             contentType: { select: { name: true } },
           },
         },
+        items: {
+          orderBy: { sortOrder: 'asc' },
+          include: {
+            media: {
+              include: {
+                category: { select: { name: true } },
+                contentType: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
     })
 
-    // Filter out schedules where media relation is missing or non-recurring schedule has already expired in local timezone (BST)
+    // Filter out schedules where media is missing or non-recurring schedule has already expired in local timezone (BST)
     const nowBst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }))
     const todayStr = `${nowBst.getFullYear()}-${String(nowBst.getMonth() + 1).padStart(2, '0')}-${String(nowBst.getDate()).padStart(2, '0')}`
 
     const validSchedules = schedules.filter((s) => {
-      if (!s.media) return false
+      const hasEntries = (s.items && s.items.some((it) => it.media)) || Boolean(s.media)
+      if (!hasEntries) return false
       if (s.isRecurring) return true
       if (!s.endDate) return true
       const endStr = new Date(s.endDate).toISOString().slice(0, 10)
@@ -441,30 +453,46 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
       return `${resolvePublicUrl(baseUrl, req)}${mediaUrl}`
     }
 
-    const mappedSchedules = await Promise.all(
-      validSchedules
-        .filter((s): s is NonNullable<typeof s> => s !== null)
-        .map(async (schedule) => ({
-          id: schedule.id,
-          mediaId: schedule.mediaId,
+    const tierOrder: Record<string, number> = { [TIERS.TIER_1]: 1, [TIERS.TIER_2]: 2, [TIERS.TIER_3]: 3 }
+    const sortedSchedules = [...validSchedules].sort(
+      (a, b) => (tierOrder[a.tier] || 3) - (tierOrder[b.tier] || 3)
+    )
+
+    const mappedSchedules: any[] = []
+    for (const schedule of sortedSchedules) {
+      const entries =
+        schedule.items && schedule.items.length > 0
+          ? schedule.items.filter((it) => it.media)
+          : schedule.media
+            ? [{ mediaId: schedule.mediaId, sortOrder: 0, durationSec: null, media: schedule.media }]
+            : []
+
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx]
+        const media = entry.media
+        if (!media) continue
+        mappedSchedules.push({
+          id: entries.length > 1 ? `${schedule.id}:${entry.sortOrder}` : schedule.id,
+          scheduleId: schedule.id,
+          sortOrder: entry.sortOrder,
+          mediaId: media.id,
+          durationSec: entry.durationSec ?? null,
           tier: schedule.tier,
           startDate: schedule.startDate,
           endDate: schedule.endDate,
           startTime: schedule.startTime,
           endTime: schedule.endTime,
           isRecurring: schedule.isRecurring,
-          url: await getDeviceUrl(schedule.media),
-          filename: schedule.media?.filename,
-          type: schedule.media?.tvUrl ? 'video' : (schedule.media?.type?.toLowerCase() || 'image'),
-          size: schedule.media?.tvUrl ? null : schedule.media?.size,
-          contentName: schedule.media?.contentName || null,
-          categoryName: schedule.media?.category?.name || null,
-          contentTypeName: schedule.media?.contentType?.name || null,
-        }))
-    )
-
-    const tierOrder: Record<string, number> = { [TIERS.TIER_1]: 1, [TIERS.TIER_2]: 2, [TIERS.TIER_3]: 3 }
-    mappedSchedules.sort((a, b) => (tierOrder[a.tier] || 3) - (tierOrder[b.tier] || 3))
+          url: await getDeviceUrl(media),
+          filename: media.filename,
+          type: media.tvUrl ? 'video' : (media.type?.toLowerCase() || 'image'),
+          size: media.tvUrl ? null : media.size,
+          contentName: media.contentName || null,
+          categoryName: media.category?.name || null,
+          contentTypeName: media.contentType?.name || null,
+        })
+      }
+    }
 
     res.json(mappedSchedules)
   } catch (err: any) {

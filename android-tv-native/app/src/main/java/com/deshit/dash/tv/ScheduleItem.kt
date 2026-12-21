@@ -15,7 +15,10 @@ data class ScheduleItem(
     val startTime: String?,
     val endTime: String?,
     val isRecurring: Boolean = false,
-    val size: Long? = null
+    val size: Long? = null,
+    val durationSec: Int? = null,
+    val scheduleId: String? = null,
+    val sortOrder: Int? = null
 )
 
 data class PairingResponse(

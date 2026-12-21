@@ -1,9 +1,9 @@
 {
-  "apiUrl": "https://api.sbmoffice.net",
-  "webTvUrl": "https://tv.sbmoffice.net",
-  "cmsUrl": "https://dash.sbmoffice.net",
-  "latestAppVersion": 8,
-  "latestAppVersionName": "1.7",
-  "apkUrl": "https://tv.sbmoffice.net/MPL-Dash-TV.apk",
-  "releaseNotes": "Accurate schedule messaging, BST upcoming diagnostics, and TV standby fixes."
+  "apiUrl": "http://202.74.241.50:8888",
+  "webTvUrl": "http://202.74.241.50:8888/tv/",
+  "cmsUrl": "http://202.74.241.50:8888",
+  "latestAppVersion": 9,
+  "latestAppVersionName": "1.8",
+  "apkUrl": "http://202.74.241.50:8888/tv/MPL-Dash-TV.apk",
+  "releaseNotes": "Multi-content schedules, custom per-image duration, offline reboot persistence, disk-space guard, and fixed waiting-screen flashing."
 }

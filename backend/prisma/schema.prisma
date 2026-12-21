@@ -120,8 +120,9 @@ model Media {
   generatedImages   String?      // JSON array of { url, sectionPrompt }
   keyPoints         String?      // JSON array string
   createdAt         DateTime     @default(now())
-  schedules     ScheduleItem[]
-  playbackLogs  PlaybackLog[]
+  schedules          ScheduleItem[]
+  scheduleMediaItems ScheduleMediaItem[]
+  playbackLogs       PlaybackLog[]
 }
 
 model MediaCategory {
@@ -170,11 +171,26 @@ model ScheduleItem {
   creator     User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
   // Scope hierarchy
   companyId   String?
-  company     Company? @relation(fields: [companyId], references: [id])
+  company     Company?            @relation(fields: [companyId], references: [id])
   circleId    String?
-  circle      Circle?  @relation(fields: [circleId], references: [id])
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  circle      Circle?             @relation(fields: [circleId], references: [id])
+  items       ScheduleMediaItem[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model ScheduleMediaItem {
+  id          String       @id @default(uuid())
+  scheduleId  String
+  schedule    ScheduleItem @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  mediaId     String
+  media       Media        @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  sortOrder   Int          @default(0)
+  durationSec Int?
+  createdAt   DateTime     @default(now())
+
+  @@unique([scheduleId, mediaId])
+  @@index([scheduleId, sortOrder])
 }
 
 // ─── Logs ────────────────────────────────────────────────────────────────────

@@ -93,10 +93,20 @@ export interface MediaItem {
 
 export type ScheduleTier = 'TIER_1' | 'TIER_2' | 'TIER_3';
 
+export interface ScheduleMediaEntry {
+  id?: string;
+  scheduleId?: string;
+  mediaId: string;
+  sortOrder: number;
+  durationSec?: number | null;
+  media?: MediaItem;
+}
+
 export interface Schedule {
   id: string;
   mediaId: string;
   media?: MediaItem;
+  items?: ScheduleMediaEntry[];
   tier: ScheduleTier;
   deviceIds: string[];
   devices?: Device[];
