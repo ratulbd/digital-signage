@@ -120,6 +120,58 @@ async function formatScheduleResponse(s: any, req: any) {
   }
 }
 
+function parseHHmmToMinutes(t: string): number | null {
+  if (!t || !t.includes(':')) return null
+  const [hStr, mStr] = t.trim().split(':')
+  const h = parseInt(hStr, 10)
+  const m = parseInt(mStr, 10)
+  if (isNaN(h) || isNaN(m)) return null
+  return h * 60 + m
+}
+
+function formatTotalSecShort(sec: number): string {
+  const s = Math.round(sec)
+  if (s < 60) return `${s}s`
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const rem = s % 60
+  if (h > 0) return rem > 0 ? `${h}h ${m}m ${rem}s` : m > 0 ? `${h}h ${m}m` : `${h}h`
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`
+}
+
+function validateDurationAgainstContent(
+  mediaItems: ParsedScheduleMediaItem[],
+  mediaRecords: Array<{ id: string; type: string; durationSec: number | null }>,
+  startTime: string | null | undefined,
+  endTime: string | null | undefined,
+  isSameDayOrRec: boolean
+): string | null {
+  if (!isSameDayOrRec || !startTime || !endTime) return null
+  const startM = parseHHmmToMinutes(startTime)
+  const endM = parseHHmmToMinutes(endTime)
+  if (startM === null || endM === null) return null
+
+  const byId = new Map(mediaRecords.map((m) => [m.id, m]))
+  let totalContentSec = 0
+  for (const entry of mediaItems) {
+    const rec = byId.get(entry.mediaId)
+    if (!rec) continue
+    if (String(rec.type).toUpperCase() === 'VIDEO' && rec.durationSec && rec.durationSec > 0) {
+      totalContentSec += rec.durationSec
+    } else if (String(rec.type).toUpperCase() === 'IMAGE') {
+      totalContentSec += entry.durationSec && entry.durationSec > 0 ? entry.durationSec : 10
+    }
+  }
+  if (totalContentSec <= 0) return null
+
+  const windowMins = endM - startM
+  const minMins = Math.ceil(totalContentSec / 60)
+  if (windowMins < minMins) {
+    return `End time cannot be shorter than total content length (${formatTotalSecShort(totalContentSec)}). Minimum schedule duration is ${minMins}m.`
+  }
+  return null
+}
+
 // Helper: minimum tier a role can create
 function minTierForRole(role: string): string {
   switch (role) {
@@ -212,7 +264,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
 
     const mediaRecords = await prisma.media.findMany({
       where: { id: { in: mediaItems.map((m) => m.mediaId) } },
-      select: { id: true },
+      select: { id: true, type: true, durationSec: true },
     })
     if (mediaRecords.length !== mediaItems.length) {
       return res.status(400).json({ error: 'One or more selected media items do not exist' })
@@ -229,6 +281,11 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
     const isSameDayOrRec = !startDate || !endDate || String(startDate).slice(0, 10) === String(endDate).slice(0, 10) || isRecurring
     if (startTime && endTime && isSameDayOrRec && String(endTime) <= String(startTime)) {
       return res.status(400).json({ error: 'End time must be after start time' })
+    }
+
+    const minDurErr = validateDurationAgainstContent(mediaItems, mediaRecords, startTime, endTime, isSameDayOrRec)
+    if (minDurErr) {
+      return res.status(400).json({ error: minDurErr })
     }
 
     const role = req.user!.role
@@ -345,7 +402,7 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
 
     const existing = await prisma.scheduleItem.findUnique({
       where: { id },
-      include: { deviceIds: true },
+      include: { deviceIds: true, items: { orderBy: { sortOrder: 'asc' } } },
     })
     if (!existing) return res.status(404).json({ error: 'Schedule not found' })
 
@@ -362,11 +419,11 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
       if (parsed.error) {
         return res.status(400).json({ error: parsed.error })
       }
-      const mediaRecords = await prisma.media.findMany({
+      const existsCheck = await prisma.media.findMany({
         where: { id: { in: parsed.items.map((m) => m.mediaId) } },
         select: { id: true },
       })
-      if (mediaRecords.length !== parsed.items.length) {
+      if (existsCheck.length !== parsed.items.length) {
         return res.status(400).json({ error: 'One or more selected media items do not exist' })
       }
       parsedItems = parsed.items
@@ -387,6 +444,26 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
     const isSameDayOrRec = !effectiveStartDate || !effectiveEndDate || effectiveStartDate === effectiveEndDate || effectiveRecurring
     if (effectiveStartTime && effectiveEndTime && isSameDayOrRec && effectiveEndTime <= effectiveStartTime) {
       return res.status(400).json({ error: 'End time must be after start time' })
+    }
+
+    const effectiveMediaItems: ParsedScheduleMediaItem[] = parsedItems
+      ?? (existing.items && existing.items.length > 0
+        ? existing.items.map((it) => ({ mediaId: it.mediaId, durationSec: it.durationSec ?? null }))
+        : [{ mediaId: existing.mediaId, durationSec: null }])
+
+    const effectiveMediaRecords = await prisma.media.findMany({
+      where: { id: { in: effectiveMediaItems.map((m) => m.mediaId) } },
+      select: { id: true, type: true, durationSec: true },
+    })
+    const minDurErr = validateDurationAgainstContent(
+      effectiveMediaItems,
+      effectiveMediaRecords,
+      effectiveStartTime,
+      effectiveEndTime,
+      isSameDayOrRec
+    )
+    if (minDurErr) {
+      return res.status(400).json({ error: minDurErr })
     }
 
     const updateData: any = {}

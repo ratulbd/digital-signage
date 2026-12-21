@@ -546,9 +546,13 @@ router.post('/confirm-upload', authMiddleware, async (req: AuthRequest, res) => 
     if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
-    // Background TV transcoding for videos and PowerPoint presentations (handled by VM worker when WORKER_HMAC_SECRET is set)
+    // Synchronously extract video duration (~150ms) so new uploads immediately show exact length in schedules
+    let durationSec: number | null = media.durationSec ?? null
     if (type === MEDIA_TYPES.VIDEO) {
-      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+      durationSec = await extractAndSaveMediaDuration(media.id).catch((e) => {
+        console.error('Duration probe error:', e)
+        return null
+      })
     }
     if (!process.env.WORKER_HMAC_SECRET && (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(safeFilename))) {
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
@@ -559,7 +563,7 @@ router.post('/confirm-upload', authMiddleware, async (req: AuthRequest, res) => 
     const publicUrl = isS3Enabled
       ? await resolveMediaUrl(s3Key, req)
       : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
-    res.status(201).json({ ...media, url: publicUrl })
+    res.status(201).json({ ...media, durationSec, url: publicUrl })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -687,8 +691,12 @@ router.post('/multipart/complete', authMiddleware, async (req: AuthRequest, res)
     if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
+    let durationSec: number | null = media.durationSec ?? null
     if (type === MEDIA_TYPES.VIDEO) {
-      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+      durationSec = await extractAndSaveMediaDuration(media.id).catch((e) => {
+        console.error('Duration probe error:', e)
+        return null
+      })
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
 
@@ -697,7 +705,7 @@ router.post('/multipart/complete', authMiddleware, async (req: AuthRequest, res)
     const publicUrl = isS3Enabled
       ? await resolveMediaUrl(s3Key, req)
       : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
-    res.status(201).json({ ...media, url: publicUrl })
+    res.status(201).json({ ...media, durationSec, url: publicUrl })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -857,15 +865,19 @@ router.post('/upload-chunk/finalize', authMiddleware, async (req: AuthRequest, r
     if (type === MEDIA_TYPES.DOCUMENT || type === MEDIA_TYPES.TEXT) {
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
+    let durationSec: number | null = media.durationSec ?? null
     if (type === MEDIA_TYPES.VIDEO) {
-      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+      durationSec = await extractAndSaveMediaDuration(media.id).catch((e) => {
+        console.error('Duration probe error:', e)
+        return null
+      })
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
     }
 
     const url = isS3Enabled
       ? getS3PublicUrl(s3Key)
       : `${process.env.API_URL || 'http://localhost:3001'}/${s3Key}`
-    res.status(201).json({ ...media, url })
+    res.status(201).json({ ...media, durationSec, url })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -972,9 +984,13 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
       generateAIContent(media).catch(e => console.error('Background AI content error:', e))
     }
 
-    // Trigger TV-optimized transcoding in background for videos and PowerPoint presentations
+    // Synchronously extract video duration (~150ms) before returning upload response
+    let durationSec: number | null = media.durationSec ?? null
     if (type === MEDIA_TYPES.VIDEO) {
-      extractAndSaveMediaDuration(media.id).catch(e => console.error('Background duration probe error:', e))
+      durationSec = await extractAndSaveMediaDuration(media.id).catch((e) => {
+        console.error('Duration probe error:', e)
+        return null
+      })
     }
     if (type === MEDIA_TYPES.VIDEO || /\.(pptx|ppt)$/i.test(filename)) {
       transcodeForTV(media.id).catch(e => console.error('Background transcode error:', e))
@@ -983,7 +999,7 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
     const url = isS3Enabled
       ? getPublicFileUrl(s3Key)
       : `${process.env.API_URL || 'http://localhost:3001'}${media.url}`
-    res.status(201).json({ ...media, url })
+    res.status(201).json({ ...media, durationSec, url })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }

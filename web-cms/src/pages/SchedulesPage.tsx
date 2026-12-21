@@ -183,14 +183,63 @@ export default function SchedulesPage() {
     setIsRecurring(false);
   };
 
-  const addMinutesToTime = (timeStr: string, mins: number) => {
-    const [hStr, mStr] = timeStr.split(':');
-    const total = Math.min(23 * 60 + 59, (parseInt(hStr || '0', 10) * 60) + parseInt(mStr || '0', 10) + mins);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+  const timeToMins = (t?: string | null) => {
+    if (!t || !t.includes(':')) return null;
+    const [hStr, mStr] = t.trim().split(':');
+    const h = parseInt(hStr, 10);
+    const m = parseInt(mStr, 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return h * 60 + m;
   };
 
+  const minsToTime = (totalMins: number) => {
+    const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMins)));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(Math.floor(clamped / 60))}:${pad(clamped % 60)}`;
+  };
+
+  const addMinutesToTime = (timeStr: string, mins: number) => {
+    const base = timeToMins(timeStr);
+    if (base === null) return timeStr;
+    return minsToTime(base + mins);
+  };
+
+  const calcTotalContentSec = (items: Array<{ mediaId: string; durationSec: number | null }>) => {
+    return items.reduce((sum, it) => {
+      const m = media.find((x) => x.id === it.mediaId);
+      if (m?.type === 'VIDEO' && m.durationSec) return sum + m.durationSec;
+      if (m?.type === 'IMAGE') return sum + (it.durationSec ?? 10);
+      return sum;
+    }, 0);
+  };
+
+  const calcMinRequiredMins = (totalSec: number) => (totalSec > 0 ? Math.ceil(totalSec / 60) : 1);
+
   const isSameDayOrRecurring = !startDate || !endDate || startDate === endDate || isRecurring;
+  const currentTotalContentSec = calcTotalContentSec(selectedItems);
+  const currentMinRequiredMins = calcMinRequiredMins(currentTotalContentSec);
+
+  const autoExtendEndTimeForItems = (
+    nextItems: Array<{ mediaId: string; durationSec: number | null }>,
+    refStartTime = startTime,
+    refEndTime = endTime
+  ) => {
+    if (!isSameDayOrRecurring || !refStartTime) return;
+    const totalSec = calcTotalContentSec(nextItems);
+    if (totalSec <= 0) return;
+    const minMins = calcMinRequiredMins(totalSec);
+    const startM = timeToMins(refStartTime);
+    const endM = timeToMins(refEndTime);
+    if (startM === null) return;
+    if (startM + minMins > 23 * 60 + 59) {
+      setEndTime('23:59');
+      setError(`Not enough time left today for ${formatTotalSec(totalSec)} — pick an earlier Start Time or set End Date to tomorrow.`);
+      return;
+    }
+    if (endM === null || endM < startM + minMins) {
+      setEndTime(minsToTime(startM + minMins));
+    }
+  };
 
   const handleStartDateChange = (val: string) => {
     setStartDate(val);
@@ -210,20 +259,59 @@ export default function SchedulesPage() {
   };
 
   const handleStartTimeChange = (val: string) => {
+    const oldStartM = timeToMins(startTime);
+    const oldEndM = timeToMins(endTime);
+    const newStartM = timeToMins(val);
     setStartTime(val);
-    if (val && isSameDayOrRecurring && endTime && endTime <= val) {
-      setEndTime(addMinutesToTime(val, 3));
-    }
-  };
+    if (newStartM === null || !isSameDayOrRecurring) return;
 
-  const handleEndTimeChange = (val: string) => {
-    if (val && isSameDayOrRecurring && startTime && val <= startTime) {
-      setError('End time must be after start time');
-      setEndTime(addMinutesToTime(startTime, 1));
+    const minMins = currentTotalContentSec > 0 ? currentMinRequiredMins : 3;
+    const prevSpan = oldStartM !== null && oldEndM !== null && oldEndM > oldStartM ? oldEndM - oldStartM : minMins;
+    const targetSpan = Math.max(prevSpan, minMins);
+
+    if (currentTotalContentSec > 0 && newStartM + currentMinRequiredMins > 23 * 60 + 59) {
+      setEndTime('23:59');
+      setError(`Not enough time left today for ${formatTotalSec(currentTotalContentSec)} — pick an earlier Start Time or extend End Date.`);
       return;
     }
     setError('');
+    setEndTime(minsToTime(Math.min(23 * 60 + 59, newStartM + targetSpan)));
+  };
+
+  const handleEndTimeChange = (val: string) => {
+    if (val && isSameDayOrRecurring && startTime) {
+      const startM = timeToMins(startTime);
+      const endM = timeToMins(val);
+      if (startM !== null && endM !== null) {
+        if (endM <= startM) {
+          setError('End time must be after start time');
+          setEndTime(addMinutesToTime(startTime, currentTotalContentSec > 0 ? currentMinRequiredMins : 1));
+          return;
+        }
+        if (currentTotalContentSec > 0 && endM < startM + currentMinRequiredMins) {
+          setError(
+            `End time cannot be shorter than total content length (${formatTotalSec(currentTotalContentSec)}) — minimum ${formatDurationMins(currentMinRequiredMins)} required`
+          );
+          setEndTime(addMinutesToTime(startTime, currentMinRequiredMins));
+          return;
+        }
+      }
+    }
+    setError('');
     setEndTime(val);
+  };
+
+  const handleFitToContent = () => {
+    if (!startTime || currentTotalContentSec <= 0) return;
+    const startM = timeToMins(startTime);
+    if (startM === null) return;
+    if (startM + currentMinRequiredMins > 23 * 60 + 59) {
+      setEndTime('23:59');
+      setError(`Not enough time left today for ${formatTotalSec(currentTotalContentSec)} — pick an earlier Start Time.`);
+      return;
+    }
+    setError('');
+    setEndTime(minsToTime(startM + currentMinRequiredMins));
   };
 
   const validateWindow = () => {
@@ -250,9 +338,21 @@ export default function SchedulesPage() {
       setError('End date cannot be earlier than start date');
       return false;
     }
-    if (startTime && endTime && isSameDayOrRecurring && endTime <= startTime) {
-      setError('End time must be after start time');
-      return false;
+    if (startTime && endTime && isSameDayOrRecurring) {
+      const startM = timeToMins(startTime);
+      const endM = timeToMins(endTime);
+      if (startM !== null && endM !== null) {
+        if (endM <= startM) {
+          setError('End time must be after start time');
+          return false;
+        }
+        if (currentTotalContentSec > 0 && endM - startM < currentMinRequiredMins) {
+          setError(
+            `End time cannot be shorter than total content length (${formatTotalSec(currentTotalContentSec)}) — minimum ${formatDurationMins(currentMinRequiredMins)} required`
+          );
+          return false;
+        }
+      }
     }
     return true;
   };
@@ -263,8 +363,10 @@ export default function SchedulesPage() {
     if (selectedItems.some((it) => it.mediaId === id)) return;
     const item = media.find((m) => m.id === id);
     const defaultDuration = item?.type === 'IMAGE' ? 10 : null;
-    setSelectedItems((prev) => [...prev, { mediaId: id, durationSec: defaultDuration }]);
+    const next = [...selectedItems, { mediaId: id, durationSec: defaultDuration }];
+    setSelectedItems(next);
     setError('');
+    autoExtendEndTimeForItems(next);
   };
 
   const moveQueueItem = (index: number, delta: number) => {
@@ -280,14 +382,20 @@ export default function SchedulesPage() {
   };
 
   const removeQueueItem = (id: string) => {
-    setSelectedItems((prev) => prev.filter((it) => it.mediaId !== id));
+    const next = selectedItems.filter((it) => it.mediaId !== id);
+    setSelectedItems(next);
+    setError('');
+    autoExtendEndTimeForItems(next);
   };
 
   const updateItemDuration = (id: string, val: string) => {
     const parsed = val === '' ? null : Math.round(Number(val));
-    setSelectedItems((prev) =>
-      prev.map((it) => (it.mediaId === id ? { ...it, durationSec: parsed !== null && !isNaN(parsed) ? parsed : null } : it))
+    const next = selectedItems.map((it) =>
+      it.mediaId === id ? { ...it, durationSec: parsed !== null && !isNaN(parsed) ? parsed : null } : it
     );
+    setSelectedItems(next);
+    setError('');
+    autoExtendEndTimeForItems(next);
   };
 
   const toggleExpandSchedule = (id: string) => {
@@ -638,9 +746,19 @@ export default function SchedulesPage() {
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {isSameDayOrRecurring && startTime && totalContentSec > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleFitToContent}
+                              className="px-2 py-0.5 rounded-md bg-white border border-edge text-text-prime hover:border-cyan hover:text-cyan transition-colors font-semibold whitespace-nowrap"
+                              title="Snap End Time to exact minimum required duration"
+                            >
+                              Fit to Content ({formatDurationMins(currentMinRequiredMins)})
+                            </button>
+                          )}
                           {exceedsWindow && windowMins !== null && (
                             <span className="font-semibold text-amber-800">
-                              Content ({formatTotalSec(totalContentSec)}) exceeds Schedule Duration ({formatDurationMins(windowMins)}) — later items won't play
+                              Content ({formatTotalSec(totalContentSec)}) exceeds Schedule Duration ({formatDurationMins(windowMins)}) — minimum {formatDurationMins(currentMinRequiredMins)} required
                             </span>
                           )}
                           {isLarge && (
@@ -683,7 +801,17 @@ export default function SchedulesPage() {
                   </div>
                   <div>
                     <label className="aether-label">End Time</label>
-                    <input type="time" value={endTime} min={isSameDayOrRecurring && startTime ? addMinutesToTime(startTime, 1) : undefined} onChange={e => handleEndTimeChange(e.target.value)} className="aether-input" />
+                    <input
+                      type="time"
+                      value={endTime}
+                      min={
+                        isSameDayOrRecurring && startTime
+                          ? addMinutesToTime(startTime, currentTotalContentSec > 0 ? currentMinRequiredMins : 1)
+                          : undefined
+                      }
+                      onChange={e => handleEndTimeChange(e.target.value)}
+                      className="aether-input"
+                    />
                   </div>
                 </div>
               </div>
