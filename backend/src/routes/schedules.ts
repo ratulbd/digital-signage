@@ -70,8 +70,22 @@ const SCHEDULE_INCLUDE = {
   deviceIds: true,
 }
 
-function formatScheduleResponse(s: any) {
-  const items =
+async function resolveMediaForClient(m: any, req: any) {
+  if (!m) return m
+  const API_URL = process.env.API_URL || 'http://localhost:3001'
+  let url = m.url
+  if (url && (url.includes('/digital-signage-media/') || url.includes('202.74.241.50') || !url.startsWith('http'))) {
+    url = isS3Enabled ? await resolveMediaUrl(url, req) : `${resolvePublicUrl(API_URL, req)}${url}`
+  }
+  let tvUrl = m.tvUrl
+  if (tvUrl && (tvUrl.includes('/digital-signage-media/') || tvUrl.includes('202.74.241.50') || !tvUrl.startsWith('http'))) {
+    tvUrl = isS3Enabled ? await resolveMediaUrl(tvUrl, req) : `${resolvePublicUrl(API_URL, req)}${tvUrl}`
+  }
+  return { ...m, url, tvUrl }
+}
+
+async function formatScheduleResponse(s: any, req: any) {
+  const rawItems =
     Array.isArray(s.items) && s.items.length > 0
       ? s.items.filter((it: any) => it.media)
       : s.media
@@ -87,11 +101,19 @@ function formatScheduleResponse(s: any) {
           ]
         : []
 
+  const items = await Promise.all(
+    rawItems.map(async (it: any) => ({
+      ...it,
+      media: await resolveMediaForClient(it.media, req),
+    }))
+  )
+
   const primary = items[0]
+  const fallbackMedia = s.media ? await resolveMediaForClient(s.media, req) : null
   return {
     ...s,
     mediaId: primary?.mediaId || s.mediaId,
-    media: primary?.media || s.media,
+    media: primary?.media || fallbackMedia,
     items,
     devices: s.deviceIds,
     deviceIds: s.deviceIds?.map((d: any) => d.id) || [],
@@ -165,8 +187,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res) => {
       orderBy: { createdAt: 'desc' },
     })
 
-    const mapped = schedules
-      .map(formatScheduleResponse)
+    const mapped = (await Promise.all(schedules.map((s) => formatScheduleResponse(s, req))))
       .filter((s: any) => s.media || s.items.length > 0)
 
     res.json(mapped)
@@ -310,7 +331,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    res.status(201).json(formatScheduleResponse(schedule))
+    res.status(201).json(await formatScheduleResponse(schedule, req))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -419,7 +440,7 @@ const handleScheduleUpdate = async (req: AuthRequest, res: any) => {
       }
     }
 
-    res.json(formatScheduleResponse(schedule))
+    res.json(await formatScheduleResponse(schedule, req))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }
@@ -463,7 +484,7 @@ router.post('/:id/toggle', authMiddleware, async (req: AuthRequest, res) => {
       }
     }
 
-    res.json(formatScheduleResponse(schedule))
+    res.json(await formatScheduleResponse(schedule, req))
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }

@@ -77,6 +77,13 @@ const getWindowMinutes = (startTime?: string | null, endTime?: string | null, is
   return diff > 0 ? diff : null;
 };
 
+const formatDurationMins = (mins: number) => {
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+};
+
 const mediaTypeIcon = (type?: string | null) => {
   const t = String(type || '').toUpperCase();
   if (t === 'VIDEO') return 'movie';
@@ -583,7 +590,7 @@ export default function SchedulesPage() {
                             <span>Slides: <strong>{totalImageSec}s</strong> total</span>
                           )}
                           {windowMins !== null && (
-                            <span>Window: <strong>{windowMins}m</strong></span>
+                            <span>Schedule Duration: <strong>{formatDurationMins(windowMins)}</strong></span>
                           )}
                         </div>
                         {isLarge && (
