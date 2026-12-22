@@ -99,6 +99,16 @@ export default function Layout() {
     return user ? ROLE_POWER[user.role as UserRole] : 0;
   }, [user]);
 
+  const isCentralAdmin = user?.role === 'CENTRAL_ADMIN';
+
+  const quickSearchItems = useMemo(() => {
+    const items = [...navItems];
+    if (isCentralAdmin) {
+      items.push({ to: '/live-broadcast', label: 'Live Broadcast', icon: 'sensors' });
+    }
+    return items;
+  }, [isCentralAdmin]);
+
   const commandItems = [
     { to: '/companies', label: 'Companies', icon: 'business', minPower: ROLE_POWER.CENTRAL_ADMIN },
     { to: '/circles', label: 'Circles', icon: 'hub', minPower: ROLE_POWER.COMPANY_ADMIN },
@@ -145,6 +155,23 @@ export default function Layout() {
                   <span>{item.label}</span>
                 </NavLink>
               ))}
+
+              {isCentralAdmin && (
+                <NavLink
+                  to="/live-broadcast"
+                  onClick={() => setSidebarOpen(false)}
+                  className={({ isActive }) => `aether-nav ${isActive ? 'aether-nav-active' : ''} justify-between`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon name="sensors" className="text-[18px] text-alert" />
+                    <span className="truncate">Live Broadcast</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/10 text-red-600 text-[9px] font-data font-bold tracking-wider shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                    LIVE
+                  </span>
+                </NavLink>
+              )}
 
               {commandItems.length > 0 && (
                 <div className="pt-6 mt-4 border-t border-edge">
@@ -260,7 +287,7 @@ export default function Layout() {
                         </div>
                         <div className="mt-3 pt-2 border-t border-edge space-y-1">
                           <div className="px-2 pb-1 text-[10px] font-data font-semibold text-text-ghost uppercase tracking-wider">Quick Navigation</div>
-                          {navItems
+                          {quickSearchItems
                             .concat(commandItems)
                             .filter(item => item.label.toLowerCase().includes(searchQuery.toLowerCase()))
                             .map((item) => (
@@ -274,7 +301,7 @@ export default function Layout() {
                                 <span className="font-ui">{item.label}</span>
                               </NavLink>
                             ))}
-                          {navItems.concat(commandItems).filter(item => item.label.toLowerCase().includes(searchQuery.toLowerCase())).length === 0 && (
+                          {quickSearchItems.concat(commandItems).filter(item => item.label.toLowerCase().includes(searchQuery.toLowerCase())).length === 0 && (
                             <div className="text-center py-4 text-xs text-text-ghost font-ui">No pages found</div>
                           )}
                         </div>

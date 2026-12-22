@@ -315,3 +315,70 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   CIRCLE_ADMIN: 'Circle Admin',
   SUBCENTER_ADMIN: 'Subcenter Admin',
 };
+
+export type LiveQualityProfile = 'hd' | 'sd' | 'eco';
+export type LiveScopeType = 'ALL' | 'COMPANY' | 'CIRCLE' | 'DEVICES';
+
+export interface LiveTargetDevice {
+  id: string;
+  name: string;
+  isOnline: boolean;
+  subcenterId: string | null;
+  subcenterName: string | null;
+  circleId: string | null;
+  circleName: string | null;
+  companyId: string | null;
+  companyName: string | null;
+}
+
+export interface LiveBroadcastRecording {
+  id: string;
+  filename: string;
+  url: string;
+  tvUrl?: string | null;
+  size: number;
+  durationSec?: number | null;
+  contentName?: string | null;
+}
+
+export interface LiveBroadcastRecord {
+  id: string;
+  title: string;
+  speakerName?: string | null;
+  speakerDesignation?: string | null;
+  speakerNotes?: string | null;
+  streamKey: string;
+  status: 'READY' | 'LIVE' | 'ENDED' | 'FAILED' | string;
+  profile: LiveQualityProfile;
+  recordToLibrary: boolean;
+  isPublicRecording: boolean;
+  scopeType: LiveScopeType;
+  targetDeviceIds: string[];
+  excludedDeviceIds: string[];
+  hlsPath: string;
+  hlsUrl: string;
+  startedAt: string;
+  liveAt?: string | null;
+  endedAt?: string | null;
+  endReason?: string | null;
+  durationSec?: number | null;
+  bytesIngested?: number | null;
+  recordingMediaId?: string | null;
+  recordingMedia?: LiveBroadcastRecording | null;
+  broadcaster?: { id: string; name?: string | null; email: string } | null;
+}
+
+export interface LiveActiveBroadcast extends LiveBroadcastRecord {
+  targetCount: number;
+  onlineTargetCount: number;
+  estimatedKbps: number;
+  readers: number;
+  liveDurationSec: number;
+}
+
+export interface LiveTargetsResponse {
+  devices: LiveTargetDevice[];
+  categories: MediaCategory[];
+  uplinkCapacityMbps: number;
+  liveOrigin: string;
+}

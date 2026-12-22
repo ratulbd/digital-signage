@@ -27,6 +27,10 @@ erDiagram
     Device }o--o{ ScheduleItem : DeviceSchedules
     Device ||--o{ PlaybackLog : reports
     Device ||--o{ DeviceHeartbeat : emits
+    User ||--o{ LiveBroadcast : broadcasts
+    Media ||--o{ LiveBroadcast : records_into
+    Company ||--o{ LiveBroadcast : scopes
+    Circle ||--o{ LiveBroadcast : scopes
 ```
 
 ---
@@ -48,6 +52,7 @@ erDiagram
 | **`PlaybackLog`** | `id` (UUID) | `deviceId`, `mediaId`, `tier`, `startedAt`, `endedAt`, `completed` |
 | **`DeviceHeartbeat`** | `id` (UUID) | `deviceId`, `timestamp`, `isOnline` |
 | **`AuditLog`** | `id` (UUID) | `userId`, `action`, `target`, `changes` (JSON/text), `ipAddress`, `timestamp` |
+| **`LiveBroadcast`** | `id` (UUID) | `title`, `speakerName` (nullable), `speakerDesignation` (nullable), `speakerNotes` (nullable), `streamKey` (unique), `publishTokenHash`, `status` (`READY` \| `LIVE` \| `ENDED` \| `FAILED`), `profile` (`hd` \| `sd` \| `eco`), `recordToLibrary`, `isPublicRecording`, `categoryId`, `contentTypeId`, `scopeType` (`ALL` \| `COMPANY` \| `CIRCLE` \| `DEVICES`), `targetDeviceIds` (JSON), `excludedDeviceIds` (JSON), `hlsPath`, `startedBy` (FK User), `companyId`, `circleId`, `startedAt`, `liveAt`, `endedAt`, `endReason`, `durationSec`, `bytesIngested`, `recordingMediaId` (FK Media, `SetNull`), `@@index([status, startedAt])` |
 
 ---
 

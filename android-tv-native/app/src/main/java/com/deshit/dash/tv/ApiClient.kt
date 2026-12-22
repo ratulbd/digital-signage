@@ -36,6 +36,24 @@ object ApiClient {
         val releaseNotes: String?
     )
 
+    data class LiveBroadcastPayload(
+        val broadcastId: String,
+        val title: String?,
+        val speakerName: String?,
+        val speakerDesignation: String?,
+        val speakerNotes: String?,
+        val streamKey: String?,
+        val hlsUrl: String,
+        val profile: String?,
+        val startedAt: String?,
+        val broadcasterName: String?
+    )
+
+    data class DeviceLiveResponse(
+        val active: Boolean,
+        val live: LiveBroadcastPayload?
+    )
+
     val OPERATIONAL_TIMEZONE: java.util.TimeZone = java.util.TimeZone.getTimeZone("Asia/Dhaka")
 
     @Volatile
@@ -235,7 +253,7 @@ object ApiClient {
         val req = Request.Builder()
             .url("$baseUrl/devices/$deviceId/schedule")
             .header("Authorization", "Bearer $token")
-            .header("X-App-Version", "12")
+            .header("X-App-Version", "13")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(req).execute().use { res ->
@@ -243,6 +261,29 @@ object ApiClient {
             val type = object : TypeToken<List<ScheduleItem>>() {}.type
             gson.fromJson(body, type)
         }
+    }
+
+    suspend fun fetchActiveLiveStatus(deviceId: String, token: String): DeviceLiveResponse? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/devices/$deviceId/live")
+                .header("Authorization", "Bearer $token")
+                .header("Cache-Control", "no-cache")
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val body = res.body?.string() ?: return@withContext null
+                gson.fromJson(body, DeviceLiveResponse::class.java)
+            }
+        } catch (e: Exception) {
+            Log.w("ApiClient", "fetchActiveLiveStatus failed: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchActiveLive(deviceId: String, token: String): LiveBroadcastPayload? {
+        val resp = fetchActiveLiveStatus(deviceId, token) ?: return null
+        return if (resp.active && !resp.live?.hlsUrl.isNullOrBlank()) resp.live else null
     }
 
     suspend fun fetchDeviceInfo(deviceId: String, token: String): DeviceInfo? = withContext(Dispatchers.IO) {

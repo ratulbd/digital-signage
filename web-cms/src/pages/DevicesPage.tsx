@@ -194,13 +194,13 @@ export default function DevicesPage() {
             rel="noopener noreferrer"
             download="MPL-Dash-TV.apk"
             className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-white hover:bg-plate text-text-prime border border-edge shadow-xs transition-all hover:border-edge-bright group"
-            title="Download Android TV App (v1.11 Release)"
+            title="Download Android TV App (v1.12 Release)"
           >
             <div className="w-5 h-5 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center group-hover:scale-105 transition-transform">
               <Icon name="android" className="text-sm" />
             </div>
             <span>Download TV App</span>
-            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-plate text-text-dim border border-edge font-data">v1.11</span>
+            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-plate text-text-dim border border-edge font-data">v1.12</span>
           </a>
           <button onClick={() => setShowForm(!showForm)} className="aether-btn">
             <Icon name={showForm ? 'close' : 'add'} className="text-sm" />

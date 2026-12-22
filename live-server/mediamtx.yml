@@ -1,0 +1,34 @@
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: 127.0.0.1:9997
+
+metrics: no
+pprof: no
+playback: no
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: 127.0.0.1:8554
+rtspEncryption: "no"
+
+rtmp: no
+webrtc: no
+srt: no
+moq: no
+
+hls: yes
+hlsAddress: :8888
+hlsEncryption: no
+hlsAllowOrigins: ['*']
+hlsAlwaysRemux: yes
+hlsVariant: mpegts
+hlsSegmentCount: 10
+hlsSegmentDuration: 1s
+hlsPartDuration: 500ms
+hlsSegmentMaxSize: 50M
+
+paths:
+  all:
+    source: publisher

@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -56,6 +57,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var textDownloadPercent: TextView
     private lateinit var downloadProgressBar: ProgressBar
     private lateinit var textDownloadStats: TextView
+    private lateinit var liveBadgePill: LinearLayout
     private lateinit var deviceInfoPill: LinearLayout
     private lateinit var textSubcenter: TextView
     private lateinit var textLiveClock: TextView
@@ -79,6 +81,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var readingProgressFill: View
 
     private var player: ExoPlayer? = null
+    private var livePlayer: ExoPlayer? = null
     private var socketManager: SocketManager? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -92,6 +95,14 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var isOverrideActive = false
     private var overrideItem: ScheduleItem? = null
     private var currentMedia: ScheduleItem? = null
+
+    // Live broadcast state (LIVE > TIER_1 > TIER_2 > TIER_3)
+    private var isLiveActive = false
+    private var activeLiveBroadcast: ApiClient.LiveBroadcastPayload? = null
+    private var liveJitterRunnable: Runnable? = null
+    private var liveRetryRunnable: Runnable? = null
+    private var liveErrorCount = 0
+    private var livePollCounter = 0
 
     // TTS state
     private var ttsSentences: List<String> = emptyList()
@@ -175,6 +186,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         lifecycleScope.launch {
             loadSchedule()
+            checkActiveLiveFromServer()
         }
     }
 
@@ -217,6 +229,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         textDownloadPercent = findViewById(R.id.textDownloadPercent)
         downloadProgressBar = findViewById(R.id.downloadProgressBar)
         textDownloadStats = findViewById(R.id.textDownloadStats)
+        liveBadgePill = findViewById(R.id.liveBadgePill)
         deviceInfoPill = findViewById(R.id.deviceInfoPill)
         textSubcenter = findViewById(R.id.textSubcenter)
         textLiveClock = findViewById(R.id.textLiveClock)
@@ -360,12 +373,20 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         when (state) {
                             Player.STATE_READY -> loadingSpinner.visibility = View.GONE
                             Player.STATE_BUFFERING -> loadingSpinner.visibility = View.VISIBLE
-                            Player.STATE_ENDED -> playNext()
+                            Player.STATE_ENDED -> {
+                                if (isLiveActive) {
+                                    Log.w(TAG, "Live HLS stream ended unexpectedly; scheduling recovery")
+                                    scheduleLiveRecovery()
+                                } else {
+                                    playNext()
+                                }
+                            }
                         }
                     }
 
                     override fun onRenderedFirstFrame() {
                         consecutiveErrors = 0
+                        liveErrorCount = 0
                         playerView.animate()
                             .alpha(1f)
                             .setDuration(CROSSFADE_DURATION_MS)
@@ -383,6 +404,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         Log.e(TAG, "Player error: ${error.message}")
                         loadingSpinner.visibility = View.GONE
+                        if (isLiveActive) {
+                            scheduleLiveRecovery()
+                            return
+                        }
                         errorRetryRunnable?.let { handler.removeCallbacks(it) }
                         consecutiveErrors++
                         val delayMs = if (schedule.isNotEmpty() && consecutiveErrors >= schedule.size) {
@@ -430,7 +455,9 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     )
                     isOverrideActive = true
                     currentIndex = 0
-                    playCurrent()
+                    if (!isLiveActive) {
+                        playCurrent()
+                    }
                 }
             },
             onResume = {
@@ -438,7 +465,9 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     isOverrideActive = false
                     overrideItem = null
                     currentIndex = 0
-                    playCurrent()
+                    if (!isLiveActive) {
+                        playCurrent()
+                    }
                 }
             },
             onSync = {
@@ -458,9 +487,229 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     Toast.makeText(this@PlayerActivity, "Server migrated to: $newServerUrl", Toast.LENGTH_LONG).show()
                     lifecycleScope.launch { loadSchedule() }
                 }
+            },
+            onLiveStart = { payload ->
+                runOnUiThread {
+                    enterLiveMode(payload)
+                }
+            },
+            onLiveStop = { broadcastId ->
+                runOnUiThread {
+                    exitLiveMode(broadcastId)
+                }
+            },
+            onConnected = {
+                lifecycleScope.launch {
+                    checkActiveLiveFromServer()
+                }
             }
         )
         socketManager?.connect()
+    }
+
+    // ── Live Broadcast Control (LIVE > TIER_1 > TIER_2 > TIER_3) ───────────────
+
+    private fun checkActiveLiveFromServer() {
+        lifecycleScope.launch {
+            val status = ApiClient.fetchActiveLiveStatus(deviceId, deviceToken) ?: return@launch
+            runOnUiThread {
+                if (status.active && status.live != null && status.live.hlsUrl.isNotBlank()) {
+                    enterLiveMode(status.live)
+                } else if (!status.active && isLiveActive) {
+                    exitLiveMode()
+                }
+            }
+        }
+    }
+
+    private fun enterLiveMode(payload: ApiClient.LiveBroadcastPayload) {
+        if (isLiveActive && activeLiveBroadcast?.broadcastId == payload.broadcastId) {
+            return
+        }
+        Log.i(TAG, "Entering LIVE mode: ${payload.broadcastId} (${payload.hlsUrl})")
+
+        imageRunnable?.let { handler.removeCallbacks(it) }
+        imageRunnable = null
+        errorRetryRunnable?.let { handler.removeCallbacks(it) }
+        errorRetryRunnable = null
+        liveJitterRunnable?.let { handler.removeCallbacks(it) }
+        liveRetryRunnable?.let { handler.removeCallbacks(it) }
+
+        isLiveActive = true
+        activeLiveBroadcast = payload
+        liveErrorCount = 0
+
+        // Stop scheduled playback WITHOUT removing any cached files
+        player?.stop()
+        player?.clearMediaItems()
+        stopTts()
+        hideTextContainer()
+        hideScheduleInfo()
+        hideNoContent()
+        imageView.animate().cancel()
+        imageView.alpha = 0f
+
+        liveBadgePill.visibility = View.VISIBLE
+        deviceInfoPill.visibility = View.VISIBLE
+        deviceInfoPill.alpha = 0.88f
+        loadingSpinner.visibility = View.VISIBLE
+
+        // Random 0–1500ms connect jitter prevents thundering herd across 100 TVs
+        val jitterMs = (0..1500).random().toLong()
+        liveJitterRunnable = Runnable {
+            if (isLiveActive && activeLiveBroadcast?.broadcastId == payload.broadcastId) {
+                startLiveHlsStream(payload.hlsUrl)
+            }
+        }
+        handler.postDelayed(liveJitterRunnable!!, jitterMs)
+    }
+
+    private fun ensureLivePlayer(): ExoPlayer {
+        livePlayer?.let { return it }
+
+        val liveLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(2500, 6000, 1000, 1500)
+            .build()
+
+        val trackSelector = DefaultTrackSelector(this)
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+        return ExoPlayer.Builder(this)
+            .setLoadControl(liveLoadControl)
+            .setTrackSelector(trackSelector)
+            .setRenderersFactory(renderersFactory)
+            .build()
+            .apply {
+                addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        when (state) {
+                            Player.STATE_READY -> loadingSpinner.visibility = View.GONE
+                            Player.STATE_BUFFERING -> loadingSpinner.visibility = View.VISIBLE
+                            Player.STATE_ENDED -> {
+                                if (isLiveActive) {
+                                    Log.w(TAG, "Live HLS stream ended unexpectedly; scheduling recovery")
+                                    scheduleLiveRecovery()
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        if (!isLiveActive) return
+                        liveErrorCount = 0
+                        playerView.animate()
+                            .alpha(1f)
+                            .setDuration(CROSSFADE_DURATION_MS)
+                            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .start()
+                        imageView.animate()
+                            .alpha(0f)
+                            .setDuration(CROSSFADE_DURATION_MS)
+                            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .start()
+                        hideTextContainer()
+                        loadingSpinner.visibility = View.GONE
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        Log.e(TAG, "Live player error: ${error.message}")
+                        loadingSpinner.visibility = View.GONE
+                        if (isLiveActive) {
+                            scheduleLiveRecovery()
+                        }
+                    }
+                })
+                livePlayer = this
+            }
+    }
+
+    private fun startLiveHlsStream(hlsUrl: String) {
+        Log.d(TAG, "Starting low-latency Media3 HLS stream: $hlsUrl")
+        player?.stop()
+        player?.clearMediaItems()
+
+        val lp = ensureLivePlayer()
+        playerView.player = lp
+        playerView.useController = false
+        playerView.alpha = 0f
+        loadingSpinner.visibility = View.VISIBLE
+
+        val liveConfig = MediaItem.LiveConfiguration.Builder()
+            .setTargetOffsetMs(2500L)
+            .setMinOffsetMs(1500L)
+            .setMaxOffsetMs(5000L)
+            .setMinPlaybackSpeed(0.97f)
+            .setMaxPlaybackSpeed(1.03f)
+            .build()
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(hlsUrl))
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setLiveConfiguration(liveConfig)
+            .build()
+
+        lp.setMediaItem(mediaItem)
+        lp.prepare()
+        lp.playWhenReady = true
+    }
+
+    private fun scheduleLiveRecovery() {
+        liveRetryRunnable?.let { handler.removeCallbacks(it) }
+        liveErrorCount++
+        val delayMs = 2500L + (0..700).random().toLong()
+        liveRetryRunnable = Runnable {
+            if (!isLiveActive) return@Runnable
+            val currentLive = activeLiveBroadcast ?: return@Runnable
+            if (liveErrorCount >= 8) {
+                Log.w(TAG, "Live HLS recovery exhausted ($liveErrorCount attempts); resuming schedule")
+                exitLiveMode()
+                return@Runnable
+            }
+            lifecycleScope.launch {
+                val resp = ApiClient.fetchActiveLiveStatus(deviceId, deviceToken)
+                runOnUiThread {
+                    if (!isLiveActive) return@runOnUiThread
+                    if (resp != null && !resp.active) {
+                        exitLiveMode()
+                    } else {
+                        val url = resp?.live?.hlsUrl ?: currentLive.hlsUrl
+                        startLiveHlsStream(url)
+                    }
+                }
+            }
+        }
+        handler.postDelayed(liveRetryRunnable!!, delayMs)
+    }
+
+    private fun exitLiveMode(broadcastId: String? = null) {
+        if (!isLiveActive) return
+        if (broadcastId != null && activeLiveBroadcast?.broadcastId != null && broadcastId != activeLiveBroadcast?.broadcastId) {
+            return
+        }
+        Log.i(TAG, "Exiting LIVE mode; resuming highest-priority schedule")
+
+        liveJitterRunnable?.let { handler.removeCallbacks(it) }
+        liveJitterRunnable = null
+        liveRetryRunnable?.let { handler.removeCallbacks(it) }
+        liveRetryRunnable = null
+
+        isLiveActive = false
+        activeLiveBroadcast = null
+        liveErrorCount = 0
+
+        liveBadgePill.visibility = View.GONE
+        loadingSpinner.visibility = View.GONE
+        livePlayer?.stop()
+        livePlayer?.release()
+        livePlayer = null
+        playerView.player = player
+        player?.stop()
+        player?.clearMediaItems()
+
+        schedule = filterActiveItems(rawScheduleItems)
+        currentIndex = 0
+        playCurrent()
     }
 
     private fun startHeartbeat() {
@@ -480,8 +729,12 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun startPlaylistGuard() {
         guardRunnable = object : Runnable {
             override fun run() {
-                if (!isOverrideActive) {
+                if (!isLiveActive && !isOverrideActive) {
                     evaluateAndSyncSchedule()
+                }
+                livePollCounter++
+                if (livePollCounter % 15 == 0) {
+                    checkActiveLiveFromServer()
                 }
                 // High precision 1-second boundary check to stop/transition immediately when schedule hits
                 handler.postDelayed(this, 1000L)
@@ -571,7 +824,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Log.d(TAG, "Active schedule updated: ${active.size} items (playlistChanged=$playlistChanged, expired=$currentMediaExpired)")
             val shouldSeamlessKeepCurrent = playlistChanged && !currentMediaExpired && currentMedia != null && !wasEmpty
             schedule = active
-            if (!isOverrideActive) {
+            if (!isOverrideActive && !isLiveActive) {
                 runOnUiThread {
                     if (shouldSeamlessKeepCurrent) {
                         val idx = active.indexOfFirst { it.mediaId == currentMedia?.mediaId }
@@ -776,6 +1029,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun playCurrent() {
+        if (isLiveActive) return
         val playlist = if (isOverrideActive && overrideItem != null) {
             listOf(overrideItem!!)
         } else schedule
@@ -1224,6 +1478,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onPause() {
         super.onPause()
         player?.playWhenReady = false
+        livePlayer?.playWhenReady = false
         tts?.stop()
     }
 
@@ -1233,7 +1488,11 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        player?.playWhenReady = true
+        if (isLiveActive) {
+            livePlayer?.playWhenReady = true
+        } else {
+            player?.playWhenReady = true
+        }
         // Resume TTS if we were in the middle of a text
         if (currentMedia != null && getMediaType(currentMedia!!) in listOf("text", "pdf", "docx")) {
             // TTS will resume from next sentence on its own loop
@@ -1246,10 +1505,14 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         imageRunnable?.let { handler.removeCallbacks(it) }
         guardRunnable?.let { handler.removeCallbacks(it) }
         errorRetryRunnable?.let { handler.removeCallbacks(it) }
+        liveJitterRunnable?.let { handler.removeCallbacks(it) }
+        liveRetryRunnable?.let { handler.removeCallbacks(it) }
         handler.removeCallbacks(hidePillRunnable)
         handler.removeCallbacks(clockRunnable)
         updateManager.stopPeriodicChecks()
         socketManager?.disconnect()
+        livePlayer?.release()
+        livePlayer = null
         player?.release()
         player = null
         tts?.stop()

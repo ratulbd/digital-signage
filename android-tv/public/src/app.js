@@ -59,6 +59,15 @@ class TVPlayer {
     this.maxConsecutiveErrors = 5;
     this.videoStallTimer = null;
 
+    // Live broadcast state (LIVE > TIER_1 > TIER_2 > TIER_3)
+    this.isLiveActive = false;
+    this.activeLive = null;
+    this.hlsInstance = null;
+    this.liveJitterTimer = null;
+    this.liveRetryTimer = null;
+    this.liveErrorCount = 0;
+    this.livePollInterval = null;
+
     this.videoEl = document.getElementById('media-video');
     this.imgEl = document.getElementById('media-image');
     this.pdfEl = document.getElementById('media-pdf');
@@ -93,7 +102,11 @@ class TVPlayer {
       this.startHeartbeat();
       await this.fetchDeviceInfo();
       await this.fetchSchedule();
-      this.startPlayback();
+      await this.checkActiveLive();
+      this.startLivePolling();
+      if (!this.isLiveActive) {
+        this.startPlayback();
+      }
     }
   }
 
@@ -439,6 +452,11 @@ class TVPlayer {
       this.socket = null;
     }
     // Stop any playing media
+    this.exitLiveMode();
+    if (this.livePollInterval) {
+      clearInterval(this.livePollInterval);
+      this.livePollInterval = null;
+    }
     this.stopCurrentMedia();
     this.stopPlaybackGuard();
     // Clear credentials
@@ -583,7 +601,11 @@ class TVPlayer {
         this.connectSocket();
         this.startHeartbeat();
         await this.fetchSchedule();
-        this.startPlayback();
+        await this.checkActiveLive();
+        this.startLivePolling();
+        if (!this.isLiveActive) {
+          this.startPlayback();
+        }
       } else {
         if (statusEl) {
           statusEl.className = 'status error';
@@ -771,6 +793,7 @@ class TVPlayer {
       console.log('Socket connected');
       this.socket.emit('register', { deviceId: this.deviceId, deviceName: this.deviceName, token: this.deviceToken });
       this.offlineMode = false;
+      this.checkActiveLive();
     });
     this.socket.on('disconnect', () => {
       console.log('Socket disconnected');
@@ -788,18 +811,238 @@ class TVPlayer {
       }
       this.overrideMedia = { ...data, type: this.inferMediaType(data.url), url: this.rewriteLocalhostUrl(data.url) };
       this.isOverrideActive = true;
-      this.restartPlayback();
+      if (!this.isLiveActive) {
+        this.restartPlayback();
+      }
     });
     this.socket.on('RESUME_SCHEDULE', () => {
       console.log('RESUME_SCHEDULE');
       this.isOverrideActive = false;
       this.overrideMedia = null;
-      this.restartPlayback();
+      if (!this.isLiveActive) {
+        this.restartPlayback();
+      }
     });
     this.socket.on('SYNC_CONTENT', () => {
       console.log('SYNC_CONTENT');
-      this.fetchSchedule().then(() => this.restartPlayback());
+      this.fetchSchedule().then(() => {
+        if (!this.isLiveActive) this.restartPlayback();
+      });
     });
+    this.socket.on('LIVE_START', (data) => {
+      console.log('LIVE_START', data);
+      if (data && data.hlsUrl) {
+        this.enterLiveMode(data);
+      }
+    });
+    this.socket.on('LIVE_STOP', (data) => {
+      console.log('LIVE_STOP', data);
+      this.exitLiveMode(data && data.broadcastId ? data.broadcastId : null);
+    });
+  }
+
+  startLivePolling() {
+    if (this.livePollInterval) clearInterval(this.livePollInterval);
+    this.livePollInterval = setInterval(() => this.checkActiveLive(), 15000);
+  }
+
+  async checkActiveLive() {
+    if (!this.deviceId || !this.deviceToken) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/devices/${this.deviceId}/live`, {
+        headers: {
+          'Authorization': `Bearer ${this.deviceToken}`,
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache'
+        }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.active && data.live && data.live.hlsUrl) {
+        this.enterLiveMode(data.live);
+      } else if (data && data.active === false && this.isLiveActive) {
+        this.exitLiveMode();
+      }
+    } catch (e) {
+      // Keep current state on transient network failure
+    }
+  }
+
+  enterLiveMode(payload) {
+    if (!payload || !payload.hlsUrl) return;
+    if (this.isLiveActive && this.activeLive && this.activeLive.broadcastId === payload.broadcastId) {
+      return;
+    }
+    console.log('Entering LIVE mode:', payload.broadcastId, payload.hlsUrl);
+    if (this.liveJitterTimer) { clearTimeout(this.liveJitterTimer); this.liveJitterTimer = null; }
+    if (this.liveRetryTimer) { clearTimeout(this.liveRetryTimer); this.liveRetryTimer = null; }
+    if (this.hlsInstance) {
+      try { this.hlsInstance.destroy(); } catch (e) {}
+      this.hlsInstance = null;
+    }
+
+    this.isLiveActive = true;
+    this.activeLive = payload;
+    this.liveErrorCount = 0;
+
+    this.stopCurrentMedia(true);
+    this.stopPlaybackGuard();
+    if (this.noContentEl) this.noContentEl.style.display = 'none';
+    this.hideScheduleInfo();
+    this.showDeviceInfo();
+
+    const badge = document.getElementById('live-badge');
+    if (badge) badge.classList.add('active');
+
+    const jitterMs = Math.floor(Math.random() * 1500);
+    this.liveJitterTimer = setTimeout(() => {
+      if (this.isLiveActive && this.activeLive && this.activeLive.broadcastId === payload.broadcastId) {
+        this.startHlsPlayback(payload.hlsUrl);
+      }
+    }, jitterMs);
+  }
+
+  startHlsPlayback(hlsUrl) {
+    if (this.hlsInstance) {
+      try { this.hlsInstance.destroy(); } catch (e) {}
+      this.hlsInstance = null;
+    }
+
+    this.videoEl.onended = null;
+    this.videoEl.onerror = null;
+    this.videoEl.onwaiting = null;
+    this.videoEl.onstalled = null;
+    this.videoEl.oncanplaythrough = null;
+    this.videoEl.onplaying = () => {
+      this.liveErrorCount = 0;
+    };
+    this.videoEl.playbackRate = 1;
+    this.videoEl.defaultPlaybackRate = 1;
+    this.videoEl.style.display = 'block';
+
+    const playWithFallback = async () => {
+      try {
+        this.videoEl.muted = false;
+        await this.videoEl.play();
+      } catch (e) {
+        try {
+          this.videoEl.muted = true;
+          await this.videoEl.play();
+          this.showMuteIndicator();
+        } catch (err) {
+          console.warn('Live autoplay failed:', err);
+        }
+      }
+    };
+
+    if (window.Hls && window.Hls.isSupported()) {
+      const hls = new window.Hls({
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 6,
+        maxLiveSyncPlaybackRate: 1.03,
+        backBufferLength: 8,
+        maxBufferLength: 10,
+        maxBufferHole: 0.5,
+        highBufferWatchdogPeriod: 2,
+        enableWorker: true
+      });
+      this.hlsInstance = hls;
+      let recoveredNetwork = false;
+      let recoveredMedia = false;
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(this.videoEl);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        playWithFallback();
+      });
+      hls.on(window.Hls.Events.FRAG_LOADED, () => {
+        recoveredNetwork = false;
+        recoveredMedia = false;
+      });
+      hls.on(window.Hls.Events.ERROR, (event, data) => {
+        if (data && data.fatal) {
+          console.warn('Fatal HLS error:', data.type, data.details);
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && !recoveredNetwork) {
+            recoveredNetwork = true;
+            hls.startLoad();
+            return;
+          }
+          if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+            recoveredMedia = true;
+            hls.recoverMediaError();
+            return;
+          }
+          this.scheduleLiveRecovery();
+        }
+      });
+    } else if (this.videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      this.videoEl.src = hlsUrl;
+      this.videoEl.onerror = () => this.scheduleLiveRecovery();
+      playWithFallback();
+    } else {
+      console.warn('HLS playback is not supported in this browser');
+    }
+  }
+
+  scheduleLiveRecovery() {
+    if (this.liveRetryTimer) clearTimeout(this.liveRetryTimer);
+    this.liveErrorCount++;
+    const delayMs = 2500 + Math.floor(Math.random() * 700);
+    this.liveRetryTimer = setTimeout(async () => {
+      if (!this.isLiveActive || !this.activeLive) return;
+      if (this.liveErrorCount >= 8) {
+        console.warn('Live HLS recovery exhausted; resuming schedule');
+        this.exitLiveMode();
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/api/devices/${this.deviceId}/live`, {
+          headers: {
+            'Authorization': `Bearer ${this.deviceToken}`,
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache'
+          }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.active === false) {
+            this.exitLiveMode();
+            return;
+          }
+          const url = (data && data.live && data.live.hlsUrl) || this.activeLive.hlsUrl;
+          this.startHlsPlayback(url);
+          return;
+        }
+      } catch (e) {}
+      this.startHlsPlayback(this.activeLive.hlsUrl);
+    }, delayMs);
+  }
+
+  exitLiveMode(broadcastId = null) {
+    if (!this.isLiveActive) return;
+    if (broadcastId && this.activeLive && this.activeLive.broadcastId && broadcastId !== this.activeLive.broadcastId) {
+      return;
+    }
+    console.log('Exiting LIVE mode; resuming schedule');
+    if (this.liveJitterTimer) { clearTimeout(this.liveJitterTimer); this.liveJitterTimer = null; }
+    if (this.liveRetryTimer) { clearTimeout(this.liveRetryTimer); this.liveRetryTimer = null; }
+    if (this.hlsInstance) {
+      try { this.hlsInstance.destroy(); } catch (e) {}
+      this.hlsInstance = null;
+    }
+
+    this.isLiveActive = false;
+    this.activeLive = null;
+    this.liveErrorCount = 0;
+
+    const badge = document.getElementById('live-badge');
+    if (badge) badge.classList.remove('active');
+
+    this.videoEl.pause();
+    this.videoEl.removeAttribute('src');
+    this.videoEl.load();
+    this.videoEl.style.display = 'none';
+
+    this.startPlayback();
   }
 
   rewriteLocalhostUrl(url) {
@@ -838,7 +1081,7 @@ class TVPlayer {
   startPlaybackGuard() {
     if (this.playbackGuardInterval) clearInterval(this.playbackGuardInterval);
     this.playbackGuardInterval = setInterval(() => {
-      if (!this.currentMedia || this.isOverrideActive) return;
+      if (this.isLiveActive || !this.currentMedia || this.isOverrideActive) return;
       const active = this.getActivePlaylist();
       const currentId = this.currentMedia.mediaId || this.currentMedia.id;
       const stillValid = active.some(item => (item.mediaId || item.id) === currentId);
@@ -1060,6 +1303,7 @@ class TVPlayer {
   }
 
   restartPlayback() {
+    if (this.isLiveActive) return;
     this.currentIndex = 0;
     this.stopCurrentMedia();
     this.stopPlaybackGuard();
@@ -1136,6 +1380,7 @@ class TVPlayer {
   }
 
   async startPlayback() {
+    if (this.isLiveActive) return;
     this.playlist = this.getActivePlaylist();
     console.log('Active playlist:', this.playlist.length, 'items');
     // Filter out invalid items
@@ -1511,6 +1756,7 @@ class TVPlayer {
   }
 
   nextItem() {
+    if (this.isLiveActive) return;
     if (this.isOverrideActive && this.overrideMedia) {
       this.playlist = [this.overrideMedia];
       this.currentIndex = 0;

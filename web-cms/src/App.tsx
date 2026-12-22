@@ -14,6 +14,8 @@ import { ROLE_POWER, type UserRole } from './types';
 import CompaniesPage from './pages/CompaniesPage';
 import CirclesPage from './pages/CirclesPage';
 import SubcentersPage from './pages/SubcentersPage';
+import LiveBroadcastPage from './pages/LiveBroadcastPage';
+import LiveStudioPage from './pages/LiveStudioPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
@@ -49,6 +51,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/live-studio" element={<LiveStudioPage />} />
       <Route
         path="/"
         element={
@@ -62,6 +65,14 @@ function AppRoutes() {
         <Route path="media" element={<MediaPage />} />
         <Route path="schedules" element={<SchedulesPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
+        <Route
+          path="live-broadcast"
+          element={
+            <RoleRoute minRole="CENTRAL_ADMIN">
+              <LiveBroadcastPage />
+            </RoleRoute>
+          }
+        />
         
         {/* Command Center Routes */}
         <Route

@@ -13,7 +13,10 @@ class SocketManager(
     private val onResume: () -> Unit,
     private val onSync: () -> Unit,
     private val onUpdate: ((versionCode: Int, apkUrl: String, changelog: String?) -> Unit)? = null,
-    private val onMigrate: ((newServerUrl: String) -> Unit)? = null
+    private val onMigrate: ((newServerUrl: String) -> Unit)? = null,
+    private val onLiveStart: ((ApiClient.LiveBroadcastPayload) -> Unit)? = null,
+    private val onLiveStop: ((broadcastId: String?) -> Unit)? = null,
+    private val onConnected: (() -> Unit)? = null
 ) {
     private var socket: Socket? = null
     private val TAG = "SocketManager"
@@ -35,6 +38,7 @@ class SocketManager(
                     put("deviceName", deviceName ?: "TV")
                     put("token", token)
                 })
+                onConnected?.invoke()
             }
 
             socket?.on("PLAY_OVERRIDE") { args ->
@@ -80,6 +84,36 @@ class SocketManager(
                         onMigrate?.invoke(newUrl)
                     }
                 }
+            }
+
+            socket?.on("LIVE_START") { args ->
+                if (args.isNotEmpty()) {
+                    val data = args[0] as? JSONObject ?: return@on
+                    val hlsUrl = data.optString("hlsUrl")
+                    if (hlsUrl.isNotBlank()) {
+                        val payload = ApiClient.LiveBroadcastPayload(
+                            broadcastId = data.optString("broadcastId"),
+                            title = data.optString("title").takeIf { it.isNotBlank() },
+                            speakerName = data.optString("speakerName").takeIf { it.isNotBlank() },
+                            speakerDesignation = data.optString("speakerDesignation").takeIf { it.isNotBlank() },
+                            speakerNotes = data.optString("speakerNotes").takeIf { it.isNotBlank() },
+                            streamKey = data.optString("streamKey").takeIf { it.isNotBlank() },
+                            hlsUrl = hlsUrl,
+                            profile = data.optString("profile").takeIf { it.isNotBlank() },
+                            startedAt = data.optString("startedAt").takeIf { it.isNotBlank() },
+                            broadcasterName = data.optString("broadcasterName").takeIf { it.isNotBlank() }
+                        )
+                        Log.d(TAG, "LIVE_START received: ${payload.broadcastId} -> ${payload.hlsUrl}")
+                        onLiveStart?.invoke(payload)
+                    }
+                }
+            }
+
+            socket?.on("LIVE_STOP") { args ->
+                val data = args.firstOrNull() as? JSONObject
+                val broadcastId = data?.optString("broadcastId")?.takeIf { it.isNotBlank() }
+                Log.d(TAG, "LIVE_STOP received: $broadcastId")
+                onLiveStop?.invoke(broadcastId)
             }
 
             socket?.on(Socket.EVENT_DISCONNECT) {

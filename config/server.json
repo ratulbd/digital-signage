@@ -2,8 +2,8 @@
   "apiUrl": "http://202.74.241.50:8888",
   "webTvUrl": "http://202.74.241.50:8888/tv/",
   "cmsUrl": "http://202.74.241.50:8888",
-  "latestAppVersion": 12,
-  "latestAppVersionName": "1.11",
+  "latestAppVersion": 13,
+  "latestAppVersionName": "1.12",
   "apkUrl": "http://202.74.241.50:8888/tv/MPL-Dash-TV.apk",
-  "releaseNotes": "Enforces strict tier precedence (TIER_1 > TIER_2 > TIER_3) offline and reports accurate playback tier in Analytics."
+  "releaseNotes": "Adds Live Broadcasting (HLS video + audio with LIVE badge and dedicated low-latency player), preserving all offline cached media."
 }

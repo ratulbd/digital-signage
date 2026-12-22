@@ -6,6 +6,7 @@ interface AuthContextValue {
   user: User | null;
   token: string | null;
   login: (email: string, password: string) => Promise<void>;
+  setAuthSession: (newToken: string, newUser: User) => void;
   logout: () => void;
   isLoading: boolean;
 }
@@ -30,6 +31,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    const isTicketExchange =
+      window.location.pathname.startsWith('/live-studio') &&
+      new URLSearchParams(window.location.search).has('ticket');
+    if (isTicketExchange) {
+      setIsLoading(false);
+      return;
+    }
+
     const storedToken = localStorage.getItem('token');
     if (storedToken) {
       const decodedUser = decodeJwt(storedToken);
@@ -46,12 +55,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  const login = async (email: string, password: string) => {
-    const res = await api.post('/auth/login', { email, password });
-    const { token: newToken, user: newUser } = res.data as { token: string; user: User };
+  const setAuthSession = (newToken: string, newUser: User) => {
     localStorage.setItem('token', newToken);
     setToken(newToken);
     setUser(newUser);
+  };
+
+  const login = async (email: string, password: string) => {
+    const res = await api.post('/auth/login', { email, password });
+    const { token: newToken, user: newUser } = res.data as { token: string; user: User };
+    setAuthSession(newToken, newUser);
   };
 
   const logout = () => {
@@ -61,7 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, isLoading }}>
+    <AuthContext.Provider value={{ user, token, login, setAuthSession, logout, isLoading }}>
       {children}
     </AuthContext.Provider>
   );

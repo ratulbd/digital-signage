@@ -19,8 +19,14 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     if (error.response?.status === 401) {
-      localStorage.removeItem('token');
-      window.location.href = '/login';
+      const reqUrl = String(error.config?.url || '');
+      const onLiveStudio = window.location.pathname.startsWith('/live-studio');
+      if (!reqUrl.includes('/live/exchange-ticket')) {
+        localStorage.removeItem('token');
+      }
+      if (!onLiveStudio) {
+        window.location.href = '/login';
+      }
       return Promise.reject(error);
     }
 

@@ -3,6 +3,7 @@ import { createAdapter } from '@socket.io/redis-adapter'
 import { Redis } from 'ioredis'
 import { prisma } from './prisma'
 import { recordPlaybackEvent } from './playback'
+import { getActiveLiveBroadcastForDevice } from './live'
 import { socketConnectionsGauge, activeDevicesGauge } from './metrics'
 
 export let ioInstance: SocketIOServer | null = null
@@ -39,6 +40,14 @@ export function setupSocketHandlers(io: SocketIOServer) {
         })
         socket.join(`device:${deviceId}`)
         console.log(`Device ${deviceId} registered to room device:${deviceId}`)
+        try {
+          const activeLive = await getActiveLiveBroadcastForDevice(deviceId)
+          if (activeLive) {
+            socket.emit('LIVE_START', activeLive)
+          }
+        } catch (liveErr) {
+          console.error('Active live check error on register:', liveErr)
+        }
         const count = await prisma.device.count({ where: { isOnline: true } })
         activeDevicesGauge.set(count)
       } catch (err) {

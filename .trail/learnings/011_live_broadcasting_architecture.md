@@ -1,0 +1,26 @@
+# 011 — Live Broadcasting Architecture, Latency Tuning & Fleet OTA (`v1.12`)
+
+## Decided
+- **Dedicated HTTPS Host on Single Multiplexed Port (`8888/tcp`):** Added `live.sbmoffice.net` (`A` → `202.74.241.50`) served via `sys-mux.service` (`sslh`, `LimitNOFILE=65536`, `TasksMax=8192`) routing TLS `:3443` to NGINX `live.conf`. Existing `http://202.74.241.50:8888` CMS, API, `/tv/`, and `default.conf` remain untouched.
+- **Zero-Touch SSL Renewal (`acme-dns` CNAME):** Replaced manual DNS-01 TXT renewal with `_acme-challenge.live.sbmoffice.net` CNAME → `535ac06d-b202-4adc-9075-6e3f9c4bfabe.auth.acme-dns.io` managed by `acme.sh` cron with reload hook `docker exec sys-runtime-svc-web-1 nginx -s reload`.
+- **Isolated `svc-live` Streaming Plane:** MediaMTX v1.23 (`hlsVariant: mpegts`, `hlsSegmentDuration: 1s`, `hlsSegmentCount: 10`, `hlsAlwaysRemux: yes`, `MTX_HLSCDNSECRET`) + Node WSS→FFmpeg ingest server + crash-safe `.ts` recording on LUKS2 `/opt/vault-data/live-recordings` remuxed losslessly to `+faststart` `.mp4` and registered in MinIO + `Media` with `tvUrl` pre-populated (so `sys-worker` skips re-transcoding).
+- **NGINX `560M` tmpfs HLS RAM Cache:** Configured `/live/*.m3u8` (`1s` cache) and `/live/` segments (`15s` cache) with `proxy_cache_lock on` and `Authorization: Bearer <LIVE_INTERNAL_SECRET>`. Real HTTPS `:8888` load benchmarks verified:
+  - 20 TVs HD 720p (`1.3 Mbps`): `606/606` (`100.00%` OK), `96.8%` RAM cache HIT, `28.72 Mbps` avg outbound.
+  - 30 TVs SD 480p (`0.66 Mbps`): `96.7%` RAM cache HIT, collapsed all 30 TVs into **1 single MediaMTX CDN session**, `0.5` of 10 vCPUs CPU / `80 MiB` RAM on `svc-live`.
+- **Strict `CENTRAL_ADMIN` RBAC & Mandatory Speaker Metadata:** Both CMS routes (`/live-broadcast`, `/live-studio`) and `/api/live/*` admin endpoints (including `POST /exchange-ticket`) enforce `CENTRAL_ADMIN`. `POST /start` requires `title`, `speakerName`, and `speakerDesignation` (optional `speakerNotes` shown on Studio Cue Card + toggleable lower-third).
+- **Fleet-Wide `v1.12` OTA (`versionCode: 13`):** Promoted signed APK (`9,876,638` bytes, SHA-256 `8962adafb4200ac8532975cf58085fbc65a07c6dc48c4bc54dfac638c64b3e79`) with Media3 HLS dedicated low-latency `livePlayer` (`minBufferMs: 2500`, `maxBufferMs: 6000`, `bufferForPlaybackMs: 1000`, `targetOffsetMs: 2500`, catch-up `1.03x`), crimson `● LIVE` badge, `0–1500ms` connect jitter, `15s` polling fallback, and zero offline cache wipes.
+
+## Tried and ruled out
+- **`-fflags +nobuffer -probesize 32768` on piped WebM VP8 ingest:** HD VP8 keyframes are `40–80 KB`, so the tiny probe buffer dropped the initial keyframe and caused ~5 seconds of `Discarding interframe without a prior keyframe!`. Replaced with `-fflags +genpts+discardcorrupt -probesize 524288 -analyzeduration 500000 -g 25 -keyint_min 25 -sc_threshold 0 -af aresample=async=1:min_hard_comp=0.100000:first_pts=0 -flush_packets 1` (verified zero warnings on synthetic WebM VP8/Opus pipe ingest).
+- **`ctx.filter = 'blur(24px)'` on full `1280×720` mobile canvas at 25fps:** Choked mobile Chrome frame rates during portrait camera broadcasts. Replaced with a `32×18` offscreen canvas downscale/upscale (`imageSmoothingEnabled = true`) + dark tint (~`1,600×` lower pixel cost).
+- **`hls.js` `liveSyncDurationCount: 1.5` against `1s` NGINX manifest cache:** Caused starvation whenever consecutive polls hit the cached playlist. Raised to `liveSyncDurationCount: 3`, `liveMaxLatencyDurationCount: 6`, `maxLiveSyncPlaybackRate: 1.03`, `maxBufferLength: 10`, and added in-place `startLoad()` / `recoverMediaError()` recovery.
+- **Tailwind v4 `space-y-6` + `!mb-0` + `.aether-card:hover` on `/live-broadcast`:** `space-y-6` uses `margin-block-end`, so `!mb-0` collapsed spacing and card hover transform slid over the header. Switched to `flex flex-col gap-6` and static white cards.
+- **Raw `"Requested device not found"` on webcam-less PCs:** Replaced with progressive `getUserMedia` fallback + interactive No-Camera stage overlay (`Share screen` / `Retry camera / OBS`).
+
+## Watch out
+- **NGINX Route Prefix Collision:** `/live/` is reserved for HLS streaming on `https://live.sbmoffice.net:8888`. CMS routes MUST remain `/live-broadcast` and `/live-studio`.
+- **`LIVE_START` Emit Delay:** `POST /api/live/internal/auth` intentionally delays `LIVE_START` Socket.io broadcast by **`2800ms`** so the first `1s` HLS segment exists in cache before TVs tune in.
+- **Docker Bind-Mount Inode Rule:** `svc-web` bind-mounts `./web-cms:/usr/share/nginx/html:ro`. Always clear and extract inside `/opt/sys-runtime/web-cms/` without replacing the directory itself (preserve inode).
+- **Persist `svc-display` Changes:** After `docker cp` into `sys-runtime-svc-display-1` (APK, `server.json`, Web TV files), run `docker commit sys-runtime-svc-display-1 sys-runtime-svc-display:latest` so restarts/recreates preserve them.
+- **Windows PowerShell `plink.exe` CRLF:** Never pipe PowerShell strings directly to `plink.exe`. Upload `.sh` scripts via `pscp.exe` and execute `sed -i 's/\r$//' /tmp/script.sh && bash /tmp/script.sh`.
+- **Uplink Capacity:** `202.74.241.50` currently sits at `41 Mbps` uplink (`250+ Mbps` ISP upgrade pending). Keep `sd` (480p, `0.66 Mbps`) as default for large townhalls until upgraded.

@@ -11,8 +11,8 @@ android {
         applicationId = "com.deshit.dash.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.11"
+        versionCode = 13
+        versionName = "1.12"
     }
 
     buildTypes {
@@ -44,6 +44,7 @@ dependencies {
 
     // ExoPlayer (Media3)
     implementation("androidx.media3:media3-exoplayer:1.4.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.0")
     implementation("androidx.media3:media3-ui:1.4.0")
     implementation("androidx.media3:media3-common:1.4.0")
 

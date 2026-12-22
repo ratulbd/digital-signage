@@ -567,6 +567,31 @@
       white-space: nowrap;
     }
 
+    #live-badge {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(225, 29, 72, 0.92);
+      color: #ffffff;
+      padding: 3px 9px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    #live-badge.active {
+      display: inline-flex;
+    }
+
+    #live-badge .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #ffffff;
+      animation: pulse 1.5s infinite;
+    }
+
     /* Device Info Panel */
     #device-info {
       position: absolute;
@@ -884,6 +909,7 @@
 
   <!-- Device Info (subcenter + live clock + re-pair) -->
   <div id="device-info">
+    <span id="live-badge"><span class="live-dot"></span>LIVE</span>
     <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1; font-size: 14px;">location_on</span>
     <span id="device-info-subcenter">—</span>
     <span class="divider"></span>
@@ -946,6 +972,7 @@
   <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
   <script src="src/app.js"></script>
 </body>
 

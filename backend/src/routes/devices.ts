@@ -8,6 +8,7 @@ import { logAction } from '../services/audit'
 import { isS3Enabled, getPublicFileUrl, resolveMediaUrl, fileExistsInS3, resolvePublicUrl } from '../services/s3'
 import { recordPlaybackEvent } from '../services/playback'
 import { ioInstance } from '../services/socket'
+import { getActiveLiveBroadcastForDevice } from '../services/live'
 import path from 'path'
 import fs from 'fs'
 
@@ -384,6 +385,20 @@ router.get('/:id/info', deviceAuthMiddleware, async (req: AuthRequest, res) => {
       subcenterId: device.subcenterId,
       pairedAt: device.pairedAt,
     })
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Active live broadcast check (protected by device JWT) ───────────────────
+router.get('/:id/live', deviceAuthMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id as string
+    if (req.device?.deviceId !== id) {
+      return res.status(403).json({ error: 'Device token mismatch' })
+    }
+    const live = await getActiveLiveBroadcastForDevice(id)
+    res.json({ active: Boolean(live), live })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }

@@ -9,7 +9,8 @@
 | **Media Storage** | Strictly Linux VM LUKS Media Vault (`http://202.74.241.50:8888` MinIO) | `backend/src/services/s3.ts` | Zero Hostever Disk Consumption |
 | **Web CMS** | React 19 + Vite + Tailwind CSS + Lucide Icons | [`web-cms/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms) & [`web-cms-light/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms-light) | Port `3000` |
 | **Web TV Player** | Vanilla JS + Socket.io Client + Service Worker Cache API | [`android-tv/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv) | Port `3002` |
-| **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK |
+| **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer + HLS) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK (`v1.12`) |
+| **Live Streaming Plane** | MediaMTX v1.23 + Node WSS→FFmpeg + LUKS2 `.ts`→`.mp4` remux | [`live-server/`](file:///d:/AI%20Project/Digital%20Dashboard/live-server) | `https://live.sbmoffice.net:8888` via `sslh` `:8888` & NGINX `560M` tmpfs HLS RAM cache |
 | **Observability** | Prometheus (`prom-client`) + Grafana | [`monitoring/`](file:///d:/AI%20Project/Digital%20Dashboard/monitoring) | `/metrics` |
 
 ---
@@ -33,12 +34,21 @@
 - **Devices & Pairing:** `GET /api/devices`, `POST /api/devices/register`, `POST /api/devices/sync-all` (`CENTRAL_ADMIN` — emits `SYNC_CONTENT` to all online device rooms), `GET /api/devices/:id/schedule` (flattens ordered `ScheduleMediaItem` entries with `scheduleId`, `sortOrder`, `durationSec` so legacy `v1.7`+ APKs loop sequentially without breaking contract; for legacy native `okhttp` APKs without `X-App-Version >= 12`, filters out lower-tier schedules that overlap a currently active higher-tier schedule in BST while `v1.11+` and Web TV receive the full list for offline tier transitions), `POST /api/devices/:id/heartbeat`, `POST /api/devices/:id/playback` (shared `recordPlaybackEvent` with `normalizeTier` accepting both numeric `1`/`2`/`3` from legacy APKs and `TIER_1`–`TIER_3`).
 - **Schedules (Multi-Content Playlists):** `GET /api/schedules`, `POST /api/schedules`, `PUT /api/schedules/:id` (`POST .../:id/update`) accept ordered `mediaItems: [{ mediaId, durationSec? }]` (no duplicates; `durationSec` `3`–`3600`s for images) while keeping legacy `mediaId` synced to item #1 for safe rollback; `DELETE /api/media/:id?force=true` removes only the deleted media slot from multi-item schedules and re-indexes `sortOrder`.
 - **Analytics & Telemetry:** `GET /api/analytics/dashboard`, `GET /api/analytics/reports` (BST `Asia/Dhaka` inclusive windowing, heartbeat-reconstructed ON/OFF session history, Filtered/Today Running Hours, device-wise runtime/play-time breakdown, daily trend, content breakdown, and enriched playback logs with `contentName`, `categoryName`, and `contentTypeName`), `GET /api/analytics/device/:id`.
+- **Live Broadcasting (`CENTRAL_ADMIN` only):**
+  - *Admin Control Plane (`backend/src/routes/live.ts`):* `POST /api/live/studio-ticket`, `POST /api/live/exchange-ticket` (strictly `CENTRAL_ADMIN`), `GET /api/live/targets`, `POST /api/live/start` (mandatory `title`, `speakerName`, `speakerDesignation`, optional `speakerNotes`), `POST /api/live/:id/stop`, `GET /api/live/active`, `GET /api/live/history`.
+  - *Internal Hooks (`LIVE_INTERNAL_SECRET`):* `/api/live/internal/auth` (delays `LIVE_START` emit by `2800ms` so the first `1s` HLS segment is ready before TVs tune in), `/api/live/internal/complete` (triggers lossless `+faststart` `.mp4` remux → MinIO + `Media` row with `tvUrl` pre-populated so `sys-worker` skips re-transcoding).
+  - *Device Polling & OTA:* `GET /api/devices/:id/live`, `GET /api/app/version`, `POST /api/app/broadcast-update` (`CENTRAL_ADMIN`).
 - **Socket.io Events:**
-  - *Client → Server:* `register`, `heartbeat`, `playback_started`, `playback_ended`.
-  - *Server → Client:* `PLAY_OVERRIDE`, `RESUME_SCHEDULE`, `SYNC_CONTENT`.
+  - *Client → Server:* `register` (also emits mid-broadcast `LIVE_START` if a live session targets the device), `heartbeat`, `playback_started`, `playback_ended`.
+  - *Server → Client:* `LIVE_START`, `LIVE_STOP`, `PLAY_OVERRIDE`, `RESUME_SCHEDULE`, `SYNC_CONTENT`, `APP_UPDATE`, `SERVER_MIGRATE`.
 
 ---
 
 ## 4. Security & Performance Constraints
 - **Firewall-Safe Method Fallbacks:** Shared hosting / cPanel ModSecurity often blocks `DELETE`/`PUT`; keep `POST .../:id/delete` alias routes intact alongside `DELETE .../:id`.
 - **TV Video Transcoding:** High-bitrate uploads are transcoded to 720p H.264 (`tvFilename` / `tvUrl`) so low-power Android TV boxes decode smoothly without frame drops.
+- **Live Broadcasting Performance & Security:**
+  - `svc-live` authenticates MediaMTX CDN pulls via `MTX_HLSCDNSECRET` injected by NGINX `live.conf` (`Authorization: Bearer <LIVE_INTERNAL_SECRET>`).
+  - Quality profiles sized for current `41 Mbps` uplink (`250+ Mbps` upgrade pending): `eco` 360p (`~0.38 Mbps`), `sd` 480p (`~0.66 Mbps`, default), `hd` 720p (`~1.30 Mbps`).
+  - Low-latency ingest uses `250ms` `MediaRecorder` chunks, FFmpeg `-fflags +genpts+discardcorrupt -probesize 524288 -analyzeduration 500000 -g 25 -af aresample=async=1:min_hard_comp=0.100000:first_pts=0 -flush_packets 1`, and MediaMTX `1s` MPEG-TS HLS segments (`hlsSegmentCount: 10`).
+  - NGINX `560M` tmpfs RAM cache (`1s` manifest, `15s` segment, `proxy_cache_lock on`) collapses concurrent viewers to 1 MediaMTX session (`96.8%` HIT verified on 20-TV 720p and 30-TV 480p HTTPS benchmarks). Web TV `hls.js` uses `liveSyncDurationCount: 3` + in-place `startLoad()`/`recoverMediaError()` for smooth playback against `1s` cached manifests.
