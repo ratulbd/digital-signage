@@ -1,12 +1,13 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import { prisma } from '../services/prisma'
-import { authMiddleware, deviceAuthMiddleware } from '../middleware/auth'
+import { authMiddleware, deviceAuthMiddleware, requireCentralAdmin } from '../middleware/auth'
 import { AuthRequest, ROLES, TIERS } from '../types'
 import { redis, generatePairingCode } from '../services/redis'
 import { logAction } from '../services/audit'
 import { isS3Enabled, getPublicFileUrl, resolveMediaUrl, fileExistsInS3, resolvePublicUrl } from '../services/s3'
 import { recordPlaybackEvent } from '../services/playback'
+import { ioInstance } from '../services/socket'
 import path from 'path'
 import fs from 'fs'
 
@@ -428,8 +429,41 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
     })
 
     // Filter out schedules where media is missing or non-recurring schedule has already expired in local timezone (BST)
-    const nowBst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }))
-    const todayStr = `${nowBst.getFullYear()}-${String(nowBst.getMonth() + 1).padStart(2, '0')}-${String(nowBst.getDate()).padStart(2, '0')}`
+    const bstParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())
+    const part = (type: string) => bstParts.find((p) => p.type === type)?.value || '00'
+    const todayStr = `${part('year')}-${part('month')}-${part('day')}`
+    const hourNum = Number(part('hour')) % 24
+    const nowSecondsBst = hourNum * 3600 + Number(part('minute')) * 60 + Number(part('second'))
+
+    const parseTimeToSeconds = (timeStr: string | null | undefined, defaultSecond: number): number | null => {
+      if (!timeStr || !timeStr.trim()) return null
+      const parts = timeStr.trim().split(':')
+      const h = Number(parts[0])
+      if (!Number.isFinite(h)) return null
+      const m = parts.length > 1 ? Number(parts[1]) : 0
+      const s = parts.length > 2 ? Number(parts[2]) : defaultSecond
+      return h * 3600 + (Number.isFinite(m) ? m : 0) * 60 + (Number.isFinite(s) ? s : defaultSecond)
+    }
+
+    const isActiveNow = (s: any): boolean => {
+      const dateOk = s.isRecurring
+        ? true
+        : (!s.startDate || new Date(s.startDate).toISOString().slice(0, 10) <= todayStr) &&
+          (!s.endDate || new Date(s.endDate).toISOString().slice(0, 10) >= todayStr)
+      if (!dateOk) return false
+      const startSec = parseTimeToSeconds(s.startTime, 0)
+      const endSec = parseTimeToSeconds(s.endTime, 59)
+      return (startSec === null || startSec <= nowSecondsBst) && (endSec === null || endSec >= nowSecondsBst)
+    }
 
     const validSchedules = schedules.filter((s) => {
       const hasEntries = (s.items && s.items.some((it) => it.media)) || Boolean(s.media)
@@ -458,8 +492,29 @@ router.get('/:id/schedule', deviceAuthMiddleware, async (req: AuthRequest, res) 
       (a, b) => (tierOrder[a.tier] || 3) - (tierOrder[b.tier] || 3)
     )
 
+    // Legacy native APKs (v1.10 and earlier, lacking X-App-Version >= 12) do not enforce
+    // client-side tier precedence in PlayerActivity.filterActiveItems(). Protect them immediately
+    // by omitting lower-tier schedules that overlap with a currently active higher-tier schedule.
+    // v1.11+ APKs (X-App-Version >= 12) and Web TV browsers receive the full list for offline safety.
+    const appVersion = Number(req.headers['x-app-version'] || 0)
+    const ua = String(req.headers['user-agent'] || '').toLowerCase()
+    const isLegacyNativeApk = appVersion < 12 && ua.includes('okhttp')
+
+    let schedulesForClient = sortedSchedules
+    if (isLegacyNativeApk) {
+      const activeNow = sortedSchedules.filter(isActiveNow)
+      if (activeNow.length > 0) {
+        const highestActiveRank = Math.min(...activeNow.map((s) => tierOrder[s.tier] || 3))
+        if (highestActiveRank < 3) {
+          schedulesForClient = sortedSchedules.filter(
+            (s) => !(isActiveNow(s) && (tierOrder[s.tier] || 3) > highestActiveRank)
+          )
+        }
+      }
+    }
+
     const mappedSchedules: any[] = []
-    for (const schedule of sortedSchedules) {
+    for (const schedule of schedulesForClient) {
       const entries =
         schedule.items && schedule.items.length > 0
           ? schedule.items.filter((it) => it.media)
@@ -590,6 +645,29 @@ router.get('/:id/status', authMiddleware, async (req: AuthRequest, res) => {
     }
 
     res.json(device)
+  } catch (err: any) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ── Sync all online devices immediately (Central Admin) ─────────────────────
+router.post('/sync-all', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+  try {
+    if (!ioInstance) {
+      return res.status(500).json({ error: 'Socket server not ready' })
+    }
+    const onlineDevices = await prisma.device.findMany({
+      where: { isOnline: true },
+      select: { id: true, name: true },
+    })
+    for (const d of onlineDevices) {
+      ioInstance.to(`device:${d.id}`).emit('SYNC_CONTENT')
+    }
+    res.json({
+      success: true,
+      syncedCount: onlineDevices.length,
+      deviceIds: onlineDevices.map((d) => d.id),
+    })
   } catch (err: any) {
     res.status(500).json({ error: err.message })
   }

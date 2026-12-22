@@ -235,6 +235,7 @@ object ApiClient {
         val req = Request.Builder()
             .url("$baseUrl/devices/$deviceId/schedule")
             .header("Authorization", "Bearer $token")
+            .header("X-App-Version", "12")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(req).execute().use { res ->
@@ -271,8 +272,20 @@ object ApiClient {
         try { client.newCall(req).execute().close() } catch (_: IOException) {}
     }
 
-    suspend fun reportPlayback(deviceId: String, token: String, mediaId: String, event: String, completed: Boolean) = withContext(Dispatchers.IO) {
-        val body = "{\"mediaId\":\"$mediaId\",\"tier\":\"TIER_3\",\"event\":\"$event\",\"completed\":$completed,\"timestamp\":\"${nowIso()}\"}"
+    suspend fun reportPlayback(
+        deviceId: String,
+        token: String,
+        mediaId: String,
+        event: String,
+        completed: Boolean,
+        tier: String? = "TIER_3"
+    ) = withContext(Dispatchers.IO) {
+        val normalizedTier = when (tier?.trim()?.uppercase()) {
+            "TIER_1", "OVERRIDE", "1" -> "TIER_1"
+            "TIER_2", "2" -> "TIER_2"
+            else -> "TIER_3"
+        }
+        val body = "{\"mediaId\":\"$mediaId\",\"tier\":\"$normalizedTier\",\"event\":\"$event\",\"completed\":$completed,\"timestamp\":\"${nowIso()}\"}"
         val req = Request.Builder()
             .url("$baseUrl/devices/$deviceId/playback")
             .header("Authorization", "Bearer $token")

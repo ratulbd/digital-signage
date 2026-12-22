@@ -687,6 +687,14 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return h * 3600 + m * 60 + s
     }
 
+    private fun tierRank(tier: String?): Int {
+        return when (tier?.trim()?.uppercase()) {
+            "TIER_1", "OVERRIDE", "1" -> 1
+            "TIER_2", "2" -> 2
+            else -> 3
+        }
+    }
+
     private fun filterActiveItems(items: List<ScheduleItem>): List<ScheduleItem> {
         val cal = ApiClient.getCalibratedCalendar()
         val secondsNow = cal.get(java.util.Calendar.HOUR_OF_DAY) * 3600 +
@@ -698,7 +706,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         val todayStr = fmtDate.format(cal.time)
 
-        return items.filter { item ->
+        val eligible = items.filter { item ->
             val type = (item.type ?: "image").lowercase()
             // Accept video, image, text, pdf, docx
             if (type != "video" && type != "image" && type != "text" &&
@@ -736,6 +744,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             dateOk && timeOk && !item.url.isNullOrEmpty()
         }
+
+        if (eligible.isEmpty()) return emptyList()
+        val highestTier = eligible.minOf { tierRank(it.tier) }
+        return eligible.filter { tierRank(it.tier) == highestTier }
     }
 
     private fun inferMediaType(url: String?): String {
@@ -811,13 +823,13 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         hideDownloadProgress()
         hideNoContent()
         showScheduleInfo(item)
-        reportPlayback(item.mediaId, "started")
+        reportPlayback(item.mediaId, "started", item.tier)
         playTextMedia(item)
     }
 
     private fun startCachedPlayback(item: ScheduleItem, file: File, mediaType: String) {
         showScheduleInfo(item)
-        reportPlayback(item.mediaId, "started")
+        reportPlayback(item.mediaId, "started", item.tier)
 
         if (mediaType == "video") {
             imageRunnable?.let { handler.removeCallbacks(it) }
@@ -852,7 +864,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun startStreamingPlayback(item: ScheduleItem, url: String, mediaType: String) {
         showScheduleInfo(item)
-        reportPlayback(item.mediaId, "started")
+        reportPlayback(item.mediaId, "started", item.tier)
 
         if (mediaType == "video") {
             playVideo(url)
@@ -976,7 +988,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val text = ApiClient.fetchNarrative(item.mediaId, deviceToken)
             if (text.isNullOrBlank()) {
                 Log.w(TAG, "Narrative empty for ${item.mediaId}")
-                reportPlayback(item.mediaId, "ended")
+                reportPlayback(item.mediaId, "ended", item.tier)
                 playNext()
                 return@launch
             }
@@ -1005,7 +1017,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .trim()
 
         if (sanitized.isEmpty()) {
-            reportPlayback(item.mediaId, "ended")
+            reportPlayback(item.mediaId, "ended", item.tier)
             playNext()
             return
         }
@@ -1042,7 +1054,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     if (ttsRenderId != currentRenderId || currentMedia?.mediaId != item.mediaId) return@runOnUiThread
                     ttsSentenceIndex++
                     if (ttsSentenceIndex >= ttsSentences.size) {
-                        reportPlayback(item.mediaId, "ended")
+                        reportPlayback(item.mediaId, "ended", item.tier)
                         playNext()
                     } else {
                         speakCurrentSentence(currentRenderId, item)
@@ -1054,7 +1066,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     if (ttsRenderId != currentRenderId || currentMedia?.mediaId != item.mediaId) return@runOnUiThread
                     ttsSentenceIndex++
                     if (ttsSentenceIndex >= ttsSentences.size) {
-                        reportPlayback(item.mediaId, "ended")
+                        reportPlayback(item.mediaId, "ended", item.tier)
                         playNext()
                     } else {
                         speakCurrentSentence(currentRenderId, item)
@@ -1069,7 +1081,7 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speakCurrentSentence(renderId: Int, item: ScheduleItem) {
         if (ttsRenderId != renderId || currentMedia?.mediaId != item.mediaId) return
         if (ttsSentenceIndex >= ttsSentences.size) {
-            reportPlayback(item.mediaId, "ended")
+            reportPlayback(item.mediaId, "ended", item.tier)
             playNext()
             return
         }
@@ -1196,10 +1208,10 @@ class PlayerActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         scheduleInfoPill.alpha = 0f
     }
 
-    private fun reportPlayback(mediaId: String, event: String) {
+    private fun reportPlayback(mediaId: String, event: String, tier: String? = currentMedia?.tier) {
         lifecycleScope.launch {
             try {
-                ApiClient.reportPlayback(deviceId, deviceToken, mediaId, event, event == "ended")
+                ApiClient.reportPlayback(deviceId, deviceToken, mediaId, event, event == "ended", tier)
             } catch (_: Exception) {}
         }
     }
