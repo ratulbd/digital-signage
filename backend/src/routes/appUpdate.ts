@@ -8,10 +8,10 @@ const router = Router()
 
 // Default fallback configuration if server.json is not present
 const DEFAULT_CONFIG = {
-  versionCode: 11,
-  versionName: '1.10',
+  versionCode: 12,
+  versionName: '1.11',
   apkUrl: 'http://202.74.241.50:8888/tv/MPL-Dash-TV.apk',
-  releaseNotes: 'Refined Metal brand logo pill matching the top-right dark glass overlay (no tagline).'
+  releaseNotes: 'Enforces strict tier precedence (TIER_1 > TIER_2 > TIER_3) offline and reports accurate playback tier in Analytics.'
 }
 
 function loadServerConfig() {

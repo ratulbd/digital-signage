@@ -2,8 +2,8 @@
   "apiUrl": "http://202.74.241.50:8888",
   "webTvUrl": "http://202.74.241.50:8888/tv/",
   "cmsUrl": "http://202.74.241.50:8888",
-  "latestAppVersion": 11,
-  "latestAppVersionName": "1.10",
+  "latestAppVersion": 12,
+  "latestAppVersionName": "1.11",
   "apkUrl": "http://202.74.241.50:8888/tv/MPL-Dash-TV.apk",
-  "releaseNotes": "Refined Metal brand logo pill matching the top-right dark glass overlay (no tagline)."
+  "releaseNotes": "Enforces strict tier precedence (TIER_1 > TIER_2 > TIER_3) offline and reports accurate playback tier in Analytics."
 }
