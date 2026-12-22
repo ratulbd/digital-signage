@@ -8,10 +8,10 @@ const router = Router()
 
 // Default fallback configuration if server.json is not present
 const DEFAULT_CONFIG = {
-  versionCode: 13,
-  versionName: '1.12',
+  versionCode: 14,
+  versionName: '1.13',
   apkUrl: 'http://202.74.241.50:8888/tv/MPL-Dash-TV.apk',
-  releaseNotes: 'Adds Live Broadcasting (HLS video + audio with LIVE badge and dedicated low-latency player), preserving all offline cached media.'
+  releaseNotes: 'Low-latency Live Broadcasting (dedicated Media3 HLS livePlayer with 2.5s target offset, LIVE badge) while preserving all offline cached media.'
 }
 
 function loadServerConfig() {

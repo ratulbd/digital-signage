@@ -9,7 +9,7 @@
 | **Media Storage** | Strictly Linux VM LUKS Media Vault (`http://202.74.241.50:8888` MinIO) | `backend/src/services/s3.ts` | Zero Hostever Disk Consumption |
 | **Web CMS** | React 19 + Vite + Tailwind CSS + Lucide Icons | [`web-cms/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms) & [`web-cms-light/`](file:///d:/AI%20Project/Digital%20Dashboard/web-cms-light) | Port `3000` |
 | **Web TV Player** | Vanilla JS + Socket.io Client + Service Worker Cache API | [`android-tv/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv) | Port `3002` |
-| **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer + HLS) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK (`v1.12`) |
+| **Native Android TV** | Kotlin + Jetpack Media3 (ExoPlayer + HLS) + Leanback + Socket.io | [`android-tv-native/`](file:///d:/AI%20Project/Digital%20Dashboard/android-tv-native) | Android APK (`v1.13`) |
 | **Live Streaming Plane** | MediaMTX v1.23 + Node WSS→FFmpeg + LUKS2 `.ts`→`.mp4` remux | [`live-server/`](file:///d:/AI%20Project/Digital%20Dashboard/live-server) | `https://live.sbmoffice.net:8888` via `sslh` `:8888` & NGINX `560M` tmpfs HLS RAM cache |
 | **Observability** | Prometheus (`prom-client`) + Grafana | [`monitoring/`](file:///d:/AI%20Project/Digital%20Dashboard/monitoring) | `/metrics` |
 

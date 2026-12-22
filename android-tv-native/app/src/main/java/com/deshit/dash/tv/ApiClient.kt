@@ -253,7 +253,7 @@ object ApiClient {
         val req = Request.Builder()
             .url("$baseUrl/devices/$deviceId/schedule")
             .header("Authorization", "Bearer $token")
-            .header("X-App-Version", "13")
+            .header("X-App-Version", "14")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(req).execute().use { res ->
