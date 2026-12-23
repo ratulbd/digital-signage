@@ -2,7 +2,7 @@ import { Router } from 'express'
 import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import { prisma } from '../services/prisma'
-import { authMiddleware, requireCentralAdmin } from '../middleware/auth'
+import { authMiddleware } from '../middleware/auth'
 import { AuthRequest, ROLES } from '../types'
 import { logAction } from '../services/audit'
 import { resolveMediaUrl, isS3Enabled } from '../services/s3'
@@ -29,6 +29,27 @@ const VALID_PROFILES = new Set(['hd', 'sd', 'eco'])
 const VALID_SCOPES = new Set(['ALL', 'COMPANY', 'CIRCLE', 'DEVICES'])
 const STALE_READY_MS = 2 * 60 * 1000
 
+const DEFAULT_LIVE_ALLOWED_EMAILS = ['dipankar.shaha@grameenphone.com']
+const LIVE_ALLOWED_EMAILS = new Set(
+  (process.env.LIVE_ALLOWED_EMAILS || DEFAULT_LIVE_ALLOWED_EMAILS.join(','))
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+)
+
+function hasLiveBroadcastAccess(user?: { role?: string; email?: string } | null): boolean {
+  if (!user) return false
+  if (user.role === ROLES.CENTRAL_ADMIN) return true
+  return Boolean(user.email && LIVE_ALLOWED_EMAILS.has(user.email.trim().toLowerCase()))
+}
+
+function requireLiveBroadcaster(req: AuthRequest, res: any, next: any) {
+  if (!hasLiveBroadcastAccess(req.user)) {
+    return res.status(403).json({ error: 'Forbidden: Live Broadcast access required' })
+  }
+  next()
+}
+
 function sanitizeBroadcast(b: any) {
   if (!b) return b
   const { publishTokenHash, ...rest } = b
@@ -41,7 +62,7 @@ function sanitizeBroadcast(b: any) {
 }
 
 function buildDeviceScopeWhere(user: NonNullable<AuthRequest['user']>) {
-  if (user.role === ROLES.CENTRAL_ADMIN) return {}
+  if (hasLiveBroadcastAccess(user)) return {}
   if (user.role === ROLES.COMPANY_ADMIN) {
     return { subcenter: { circle: { companyId: user.companyId || '__none__' } } }
   }
@@ -52,7 +73,7 @@ function buildDeviceScopeWhere(user: NonNullable<AuthRequest['user']>) {
 }
 
 function buildBroadcastScopeWhere(user: NonNullable<AuthRequest['user']>) {
-  if (user.role === ROLES.CENTRAL_ADMIN) return {}
+  if (hasLiveBroadcastAccess(user)) return {}
   if (user.role === ROLES.COMPANY_ADMIN) {
     return { OR: [{ companyId: user.companyId || '__none__' }, { startedBy: user.id }] }
   }
@@ -63,7 +84,7 @@ function buildBroadcastScopeWhere(user: NonNullable<AuthRequest['user']>) {
 }
 
 // ── POST /api/live/studio-ticket (mint 30s single-use cross-origin ticket) ──
-router.post('/studio-ticket', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.post('/studio-ticket', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const ticket = mintStudioTicket(req.user!.id)
     const studioUrl = `${LIVE_PUBLIC_ORIGIN}/live-studio?ticket=${ticket}`
@@ -88,8 +109,8 @@ router.post('/exchange-ticket', async (req, res) => {
     if (!user) {
       return res.status(401).json({ error: 'User not found' })
     }
-    if (user.role !== ROLES.CENTRAL_ADMIN) {
-      return res.status(403).json({ error: 'Forbidden: Central Admin only' })
+    if (!hasLiveBroadcastAccess(user)) {
+      return res.status(403).json({ error: 'Forbidden: Live Broadcast access required' })
     }
     const token = jwt.sign(
       {
@@ -126,7 +147,7 @@ router.post('/exchange-ticket', async (req, res) => {
 })
 
 // ── GET /api/live/targets (scoped devices, categories, uplink capacity) ─────
-router.get('/targets', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.get('/targets', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const user = req.user!
     const deviceWhere = buildDeviceScopeWhere(user)
@@ -147,7 +168,7 @@ router.get('/targets', authMiddleware, requireCentralAdmin, async (req: AuthRequ
     })
 
     const categoryWhere =
-      user.role === ROLES.CENTRAL_ADMIN
+      hasLiveBroadcastAccess(user)
         ? {}
         : { OR: [{ companyId: null }, { companyId: user.companyId || '__none__' }] }
 
@@ -179,7 +200,7 @@ router.get('/targets', authMiddleware, requireCentralAdmin, async (req: AuthRequ
 })
 
 // ── POST /api/live/start (create session + one-time publish key) ─────────────
-router.post('/start', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.post('/start', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const user = req.user!
     const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : ''
@@ -234,9 +255,9 @@ router.post('/start', authMiddleware, requireCentralAdmin, async (req: AuthReque
         return res.status(400).json({ error: 'Select at least one target device' })
       }
       scopedWhere.id = { in: requestedDeviceIds }
-    } else if (scopeType === 'COMPANY' && user.role === ROLES.CENTRAL_ADMIN && req.body?.companyId) {
+    } else if (scopeType === 'COMPANY' && hasLiveBroadcastAccess(user) && req.body?.companyId) {
       scopedWhere.subcenter = { circle: { companyId: String(req.body.companyId) } }
-    } else if (scopeType === 'CIRCLE' && (user.role === ROLES.CENTRAL_ADMIN || user.role === ROLES.COMPANY_ADMIN) && req.body?.circleId) {
+    } else if (scopeType === 'CIRCLE' && hasLiveBroadcastAccess(user) && req.body?.circleId) {
       scopedWhere.subcenter = { circleId: String(req.body.circleId) }
     }
 
@@ -333,7 +354,7 @@ router.post('/start', authMiddleware, requireCentralAdmin, async (req: AuthReque
 })
 
 // ── POST /api/live/:id/stop (admin stop) ─────────────────────────────────────
-router.post('/:id/stop', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.post('/:id/stop', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id)
     const user = req.user!
@@ -343,7 +364,7 @@ router.post('/:id/stop', authMiddleware, requireCentralAdmin, async (req: AuthRe
     }
 
     const canStop =
-      user.role === ROLES.CENTRAL_ADMIN ||
+      hasLiveBroadcastAccess(user) ||
       broadcast.startedBy === user.id ||
       (user.role === ROLES.COMPANY_ADMIN && user.companyId && broadcast.companyId === user.companyId)
     if (!canStop) {
@@ -385,7 +406,7 @@ router.post('/:id/stop', authMiddleware, requireCentralAdmin, async (req: AuthRe
 })
 
 // ── GET /api/live/active (active broadcasts + live svc-live telemetry) ──────
-router.get('/active', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.get('/active', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const user = req.user!
     const staleCutoff = new Date(Date.now() - STALE_READY_MS)
@@ -437,7 +458,7 @@ router.get('/active', authMiddleware, requireCentralAdmin, async (req: AuthReque
 })
 
 // ── GET /api/live/history (last 30 broadcasts) ───────────────────────────────
-router.get('/history', authMiddleware, requireCentralAdmin, async (req: AuthRequest, res) => {
+router.get('/history', authMiddleware, requireLiveBroadcaster, async (req: AuthRequest, res) => {
   try {
     const rows = await prisma.liveBroadcast.findMany({
       where: buildBroadcastScopeWhere(req.user!),

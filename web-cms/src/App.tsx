@@ -10,7 +10,7 @@ import SchedulesPage from './pages/SchedulesPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import UsersPage from './pages/UsersPage';
 
-import { ROLE_POWER, type UserRole } from './types';
+import { ROLE_POWER, canAccessLiveBroadcast, type UserRole } from './types';
 import CompaniesPage from './pages/CompaniesPage';
 import CirclesPage from './pages/CirclesPage';
 import SubcentersPage from './pages/SubcentersPage';
@@ -47,6 +47,19 @@ function RoleRoute({ children, minRole }: { children: React.ReactNode, minRole: 
   return <>{children}</>;
 }
 
+function LiveBroadcastRoute({ children }: { children: React.ReactNode }) {
+  const { user, isLoading } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-void">
+        <div className="w-12 h-12 border-4 border-cyan border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+  if (!canAccessLiveBroadcast(user)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
 function AppRoutes() {
   return (
     <Routes>
@@ -68,9 +81,9 @@ function AppRoutes() {
         <Route
           path="live-broadcast"
           element={
-            <RoleRoute minRole="CENTRAL_ADMIN">
+            <LiveBroadcastRoute>
               <LiveBroadcastPage />
-            </RoleRoute>
+            </LiveBroadcastRoute>
           }
         />
         

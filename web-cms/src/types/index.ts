@@ -1,5 +1,13 @@
 export type UserRole = 'CENTRAL_ADMIN' | 'COMPANY_ADMIN' | 'CIRCLE_ADMIN' | 'SUBCENTER_ADMIN';
 
+export const LIVE_BROADCAST_ALLOWED_EMAILS = ['dipankar.shaha@grameenphone.com'];
+
+export function canAccessLiveBroadcast(user?: { role?: string; email?: string } | null): boolean {
+  if (!user) return false;
+  if (user.role === 'CENTRAL_ADMIN') return true;
+  return Boolean(user.email && LIVE_BROADCAST_ALLOWED_EMAILS.includes(user.email.trim().toLowerCase()));
+}
+
 export interface User {
   id: string;
   email: string;

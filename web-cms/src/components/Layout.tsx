@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
 import { Icon } from './Icon';
-import { ROLE_POWER, ROLE_LABELS, type UserRole } from '../types';
+import { ROLE_POWER, ROLE_LABELS, canAccessLiveBroadcast, type UserRole } from '../types';
 import api from '../services/api';
 
 const navItems = [
@@ -99,15 +99,15 @@ export default function Layout() {
     return user ? ROLE_POWER[user.role as UserRole] : 0;
   }, [user]);
 
-  const isCentralAdmin = user?.role === 'CENTRAL_ADMIN';
+  const canUseLiveBroadcast = canAccessLiveBroadcast(user);
 
   const quickSearchItems = useMemo(() => {
     const items = [...navItems];
-    if (isCentralAdmin) {
+    if (canUseLiveBroadcast) {
       items.push({ to: '/live-broadcast', label: 'Live Broadcast', icon: 'sensors' });
     }
     return items;
-  }, [isCentralAdmin]);
+  }, [canUseLiveBroadcast]);
 
   const commandItems = [
     { to: '/companies', label: 'Companies', icon: 'business', minPower: ROLE_POWER.CENTRAL_ADMIN },
@@ -156,17 +156,17 @@ export default function Layout() {
                 </NavLink>
               ))}
 
-              {isCentralAdmin && (
+              {canUseLiveBroadcast && (
                 <NavLink
                   to="/live-broadcast"
                   onClick={() => setSidebarOpen(false)}
-                  className={({ isActive }) => `aether-nav ${isActive ? 'aether-nav-active' : ''} justify-between`}
+                  className={({ isActive }) => `aether-nav ${isActive ? 'aether-nav-active' : ''} !pl-[14px] !pr-2 !gap-1.5 justify-between`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon name="sensors" className="text-[18px] text-alert" />
-                    <span className="truncate">Live Broadcast</span>
+                  <span className="flex items-center gap-3 whitespace-nowrap">
+                    <Icon name="sensors" className="text-[18px] text-alert shrink-0" />
+                    <span>Live Broadcast</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/10 text-red-600 text-[9px] font-data font-bold tracking-wider shrink-0">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/10 text-red-600 text-[9px] font-data font-bold tracking-wide shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
                     LIVE
                   </span>

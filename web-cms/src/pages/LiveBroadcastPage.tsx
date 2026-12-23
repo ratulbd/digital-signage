@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { Icon } from '../components/Icon';
 import { MediaPreviewModal } from '../components/MediaPreviewModal';
 import type {
@@ -65,6 +66,7 @@ function mapRecordingToMediaItem(broadcast: LiveBroadcastRecord): MediaItem | nu
 }
 
 export default function LiveBroadcastPage() {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [activeBroadcasts, setActiveBroadcasts] = useState<LiveActiveBroadcast[]>([]);
   const [history, setHistory] = useState<LiveBroadcastRecord[]>([]);
@@ -186,7 +188,7 @@ export default function LiveBroadcastPage() {
             </h1>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/10 text-red-600 text-[11px] font-data font-semibold">
               <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-              Central Admin
+              {user?.role === 'CENTRAL_ADMIN' ? 'Central Admin' : 'Live Broadcaster'}
             </span>
           </div>
           <p className="text-xs font-data font-medium text-text-dim uppercase tracking-wider mt-1.5">

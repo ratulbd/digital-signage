@@ -5,6 +5,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { Icon } from '../components/Icon';
 import { MediaPreviewModal } from '../components/MediaPreviewModal';
+import { canAccessLiveBroadcast } from '../types';
 import type {
   LiveActiveBroadcast,
   LiveBroadcastRecord,
@@ -319,7 +320,7 @@ export default function LiveStudioPage() {
   useEffect(() => { activeBroadcastIdRef.current = activeBroadcastId; }, [activeBroadcastId]);
   useEffect(() => { statusRef.current = status; }, [status]);
 
-  const isCentralAdmin = user?.role === 'CENTRAL_ADMIN';
+  const hasLiveAccess = canAccessLiveBroadcast(user);
   const isLocked = status === 'connecting' || status === 'live';
   const isHttps = window.isSecureContext;
   const cmsBackUrl =
@@ -343,8 +344,8 @@ export default function LiveStudioPage() {
       .post('/live/exchange-ticket', { ticket })
       .then((res) => {
         const { token: newToken, user: newUser } = res.data;
-        if (!newUser || newUser.role !== 'CENTRAL_ADMIN') {
-          setTicketError('Live Broadcast Studio is restricted to Central Admin accounts.');
+        if (!newUser || !canAccessLiveBroadcast(newUser)) {
+          setTicketError('Live Broadcast Studio is restricted to authorized broadcaster accounts.');
           return;
         }
         setAuthSession(newToken, newUser);
@@ -359,7 +360,7 @@ export default function LiveStudioPage() {
       });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── 2. Load targets & history once Central Admin is authenticated ───────────
+  // ── 2. Load targets & history once authorized broadcaster is authenticated ──
   const loadHistory = useCallback(async () => {
     try {
       const res = await api.get('/live/history');
@@ -370,7 +371,7 @@ export default function LiveStudioPage() {
   }, []);
 
   const loadTargetsAndHistory = useCallback(async () => {
-    if (!isCentralAdmin) return;
+    if (!hasLiveAccess) return;
     try {
       const [targetsRes, historyRes] = await Promise.all([
         api.get('/live/targets'),
@@ -381,13 +382,13 @@ export default function LiveStudioPage() {
     } catch (err: any) {
       setBroadcastError(err.response?.data?.error || 'Failed to load display targets');
     }
-  }, [isCentralAdmin]);
+  }, [hasLiveAccess]);
 
   useEffect(() => {
-    if (ticketState === 'done' && isCentralAdmin) {
+    if (ticketState === 'done' && hasLiveAccess) {
       loadTargetsAndHistory();
     }
-  }, [ticketState, isCentralAdmin, loadTargetsAndHistory]);
+  }, [ticketState, hasLiveAccess, loadTargetsAndHistory]);
 
   // ── 3. AudioContext helper ──────────────────────────────────────────────────
   const ensureAudioGraph = useCallback(() => {
@@ -618,12 +619,12 @@ export default function LiveStudioPage() {
     await startCameraStream({ videoId: '', facing: nextFacing });
   };
 
-  // Auto-init camera preview on HTTPS once Central Admin is authenticated
+  // Auto-init camera preview on HTTPS once authorized broadcaster is authenticated
   useEffect(() => {
-    if (ticketState === 'done' && isCentralAdmin && isHttps && !camStreamRef.current) {
+    if (ticketState === 'done' && hasLiveAccess && isHttps && !camStreamRef.current) {
       startCameraStream();
     }
-  }, [ticketState, isCentralAdmin, isHttps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ticketState, hasLiveAccess, isHttps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Adaptive mobile orientation: renegotiate camera constraints seamlessly when phone rotates
   useEffect(() => {
@@ -661,7 +662,7 @@ export default function LiveStudioPage() {
 
   // ── 4. Canvas 25fps compositor with background-safe Blob Web Worker ─────────
   useEffect(() => {
-    if (!isCentralAdmin || ticketState !== 'done') return;
+    if (!hasLiveAccess || ticketState !== 'done') return;
 
     const drawFrame = () => {
       const canvas = canvasRef.current;
@@ -823,7 +824,7 @@ export default function LiveStudioPage() {
         tickerFallbackRef.current = null;
       }
     };
-  }, [isCentralAdmin, ticketState]);
+  }, [hasLiveAccess, ticketState]);
 
   // ── 5. Live 12-segment VU meter loop ────────────────────────────────────────
   useEffect(() => {
@@ -1192,7 +1193,7 @@ export default function LiveStudioPage() {
             />
             <div>
               <h1 className="text-lg font-semibold text-white tracking-tight">Live Broadcast Studio</h1>
-              <p className="text-xs text-slate-400 mt-0.5">Central Admin access required</p>
+              <p className="text-xs text-slate-400 mt-0.5">Authorized Live Broadcaster access required</p>
             </div>
           </div>
 
@@ -1250,7 +1251,7 @@ export default function LiveStudioPage() {
     );
   }
 
-  if (!isCentralAdmin) {
+  if (!hasLiveAccess) {
     return (
       <div className="min-h-screen bg-[#090B0E] text-slate-100 flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-[#11151B] border border-white/[0.08] rounded-2xl p-7 shadow-2xl text-center space-y-5">
@@ -1259,9 +1260,9 @@ export default function LiveStudioPage() {
             <Icon name="lock" className="text-[22px]" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-lg font-semibold text-white">Central Admin access required</h1>
+            <h1 className="text-lg font-semibold text-white">Authorized Live Broadcaster access required</h1>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Live Broadcast Studio is restricted to Central Admin accounts. Signed in as{' '}
+              Live Broadcast Studio is restricted to authorized broadcaster accounts. Signed in as{' '}
               <span className="text-slate-200">{user.email}</span>.
             </p>
           </div>

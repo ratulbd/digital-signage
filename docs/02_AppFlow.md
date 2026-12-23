@@ -15,8 +15,8 @@
 | `/schedules` | `SchedulesPage` | `SUBCENTER_ADMIN`+ | Create `TIER_1`/`TIER_2`/`TIER_3` schedules, trigger/stop emergency override |
 | `/analytics` | `AnalyticsPage` | `SUBCENTER_ADMIN`+ | Uptime %, playback completion charts, top media, per-device logs |
 | `/users` | `UsersPage` | `CIRCLE_ADMIN`+ | Hierarchical user creation, role assignment, password reset |
-| `/live-broadcast` | `LiveBroadcastPage` | `CENTRAL_ADMIN` | Live broadcast hub, active stream monitor, studio launcher, and recorded replays (avoids `/live/` HLS NGINX prefix) |
-| `/live-studio` | `LiveStudioPage` | `CENTRAL_ADMIN` | Standalone HTTPS Broadcast Control Desk on `https://live.sbmoffice.net:8888/live-studio` (camera/OBS, screen+PiP, speaker cue card, lower-third, adaptive mobile orientation) |
+| `/live-broadcast` | `LiveBroadcastPage` | `CENTRAL_ADMIN` + `LIVE_ALLOWED_EMAILS` | Live broadcast hub, active stream monitor, studio launcher, and recorded replays (avoids `/live/` HLS NGINX prefix) |
+| `/live-studio` | `LiveStudioPage` | `CENTRAL_ADMIN` + `LIVE_ALLOWED_EMAILS` | Standalone HTTPS Broadcast Control Desk on `https://live.sbmoffice.net:8888/live-studio` (camera/OBS, screen+PiP, speaker cue card, lower-third, adaptive mobile orientation) |
 
 ### Display Endpoints (`android-tv/` Web & `android-tv-native/` Kotlin)
 - **Pairing Screen:** Generates 6-digit code (`POST /api/devices/pair/init` / polling) or accepts manual Server URL + Device ID.
